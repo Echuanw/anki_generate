@@ -1,0 +1,18 @@
+# 生成产物：apkg / 报告 / 清单，由 build.py 按需重建，不纳入版本控制
+# 注意：换机或重新 clone 后首次运行需加 --full 才能重新出包（snapshot 认为已导入时不会自动生成）
+output/
+
+# 虚拟环境与 Python 缓存
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# 快照临时备份：--confirm 时自动重建，无需版本控制
+.state/snapshot.bak.json
+
+# 系统文件
+Thumbs.db
+.DS_Store
+
+.workbuddy/

@@ -1,0 +1,286 @@
+{
+  "version": 2,
+  "generated_at": "2026-11-10T20:20:22+08:00",
+  "chapters": {
+    "第六章": {
+      "subject": "高项",
+      "scope": "",
+      "chapter": "第六章",
+      "deck": "高项::客观题::第六章",
+      "deck_id": 762399464,
+      "tag": "高项/客观题/第06章",
+      "title": "第六章 项目管理概论",
+      "name": "项目管理概论",
+      "out_name": "06_项目管理概论.apkg",
+      "out_rel": "06_项目管理概论.apkg",
+      "source_file": "01.客观题考点 - 第六章 项目管理概论.md",
+      "source": "D:\\Notes\\Dev_Note\\Other_Notes\\高项\\01.客观题考点 - 第六章 项目管理概论.md",
+      "notes": {
+        "项目基本定义": {
+          "hash": "17b7c638a0b96bc6f5c14c74571007f558a5890cfb7d364033415384a0470141",
+          "first_field": "第六章::项目基本定义"
+        },
+        "项目的特点": {
+          "hash": "d711114af4b390abba02f9aadcdec5b4396ec6f457d5f93b37a02355390a6772",
+          "first_field": "第六章::项目的特点"
+        },
+        "项目宣告结束的情况": {
+          "hash": "d41e7a534afaf07744f5608ddab24ab5e09875a479bac7ba175df31efc2f8f1d",
+          "first_field": "第六章::项目宣告结束的情况"
+        },
+        "项目创造业务价值": {
+          "hash": "beb800a6020a549d6b029387d736ad2f80a007acf30e70459d5e2ff808efd7f2",
+          "first_field": "第六章::项目创造业务价值"
+        },
+        "促成项目创建的因素": {
+          "hash": "447518dc155234e13923fe98540fd5b5ea332e407593c1bcdb2ffbc5c6a01df9",
+          "first_field": "第六章::促成项目创建的因素"
+        },
+        "项目成功的标准": {
+          "hash": "78d10713c92b019063d4accc468323974ae081bfb226c471d4f7ccc725cc83fe",
+          "first_field": "第六章::项目成功的标准"
+        },
+        "项目集与项目组合": {
+          "hash": "28ecfdd2ceb8e442db26c847a65f4b068ef19d93b91bbc144bf3f440f4addc41",
+          "first_field": "第六章::项目集与项目组合"
+        },
+        "项目、项目集、项目组合比较": {
+          "hash": "f6e94a09dcd975acc7645d58d27c13181620a3f5b235241f012dc810a0a93110",
+          "first_field": "第六章::项目、项目集、项目组合比较"
+        },
+        "组织级项目管理和战略": {
+          "hash": "5f427fd641e9f75f5a1c993760dfbd697f0bb540d4782ccc03c3e8b1674f246c",
+          "first_field": "第六章::组织级项目管理和战略"
+        },
+        "运营管理": {
+          "hash": "d99e305063618c1a9cdf1b66fe7c535062b5e3149838c48b969c9692f094c46f",
+          "first_field": "第六章::运营管理"
+        },
+        "运营与项目管理对比": {
+          "hash": "9b90ea2b3ebab7fbb727a0678b8522bbc1431bbc39dbc46056534390292bc0e2",
+          "first_field": "第六章::运营与项目管理对比"
+        },
+        "项目所处的环境对项目的制约": {
+          "hash": "7934b51dfb75875a1de81e173d00b6abdd52109480ee4e2416bdcf5c3e04a77f",
+          "first_field": "第六章::项目所处的环境对项目的制约"
+        },
+        "组织过程资产与事业环境因素": {
+          "hash": "b17590858423cd53e8f996ff82b5f94e5bd8b36c08625d3420afb60f1825a8d9",
+          "first_field": "第六章::组织过程资产与事业环境因素"
+        },
+        "组织系统": {
+          "hash": "da0a64c9146f30d4d1b2f695d160f1936fcbb121f5c4212824c15fffc4c0ac93",
+          "first_field": "第六章::组织系统"
+        },
+        "组织结构类型": {
+          "hash": "c3a4e2db7d174da8ee457d8748cf5f36be228f88b505204c421ba3cc4c8a797d",
+          "first_field": "第六章::组织结构类型"
+        },
+        "PMO": {
+          "hash": "83a9ff9c9c111d0fc56184c5af7b8c434dea759415ac9928709594630b84bb49",
+          "first_field": "第六章::PMO"
+        },
+        "PMO向项目经理提供支持的方式": {
+          "hash": "7add374d336bc44e6b3f052e249ff3e225c514d82b4c01b5787025ffa3681ef9",
+          "first_field": "第六章::PMO向项目经理提供支持的方式"
+        },
+        "产品": {
+          "hash": "8de11067e0b109f9ef007471b77b2120f07b340c703f42d8756a6b1e9c170d30",
+          "first_field": "第六章::产品"
+        },
+        "项目经理": {
+          "hash": "b1e9701282f4dc2e9883c4bfb4bd87828d21a769466d50a45cd90e99393ca2eb",
+          "first_field": "第六章::项目经理"
+        },
+        "项目经理需要积极地与组织内其他项目经理互动": {
+          "hash": "91d1e341560a05a6a4da582f6005382922fd32ccef43eb7e5ac0eed3add40a9f",
+          "first_field": "第六章::项目经理需要积极地与组织内其他项目经理互动"
+        },
+        "项目经理应该展现价值": {
+          "hash": "05a7366d2d4aa35fd1645683313d2a99fc6274ce4b6224c7bb3379f6d30c295d",
+          "first_field": "第六章::项目经理应该展现价值"
+        },
+        "项目经理需要具备的技能": {
+          "hash": "42ea631438bed480c04788e5f4bd2f2efb8475191fab9ca5898205394d40d0ab",
+          "first_field": "第六章::项目经理需要具备的技能"
+        },
+        "领导力与管理": {
+          "hash": "58d9ec87612656798fc9d18390b2f3639db20ca81f04b1721daca6e02742af33",
+          "first_field": "第六章::领导力与管理"
+        },
+        "项目经理领导力风格的考虑因素": {
+          "hash": "7643fe169361ed61210d683e61718035b80235bfa6c34c92b35b9e587c87890c",
+          "first_field": "第六章::项目经理领导力风格的考虑因素"
+        },
+        "项目经理的多种领导力风格": {
+          "hash": "5abaad3f114e926125a71a55c7e0dd9e33c4a7f1b25029842e9d886c72fa843e",
+          "first_field": "第六章::项目经理的多种领导力风格"
+        },
+        "价值驱动的项目管理知识体系": {
+          "hash": "459b81ff8edfff89d6d796491ea9b52b8b13c94e4e51e50b9b845161a9631c19",
+          "first_field": "第六章::价值驱动的项目管理知识体系"
+        },
+        "12个项目管理原则": {
+          "hash": "7ceb4a5e197514e9706a03ad5f64a3c03869f660452b18b90489b306a3d32fd6",
+          "first_field": "第六章::12个项目管理原则"
+        },
+        "12个项目管理原则的关键点": {
+          "hash": "72d96865cdeaf6fbdf0931a77f36962916c29a98db97facf447ac6662f66b9be",
+          "first_field": "第六章::12个项目管理原则的关键点"
+        },
+        "项目生命周期类型": {
+          "hash": "d799b75f1f48c949128089e2aaa12f84427af8be0b528ff14cf8ecdb301409b5",
+          "first_field": "第六章::项目生命周期类型"
+        },
+        "5 种项目生命周期类型概念": {
+          "hash": "45de15486b54e9450d506fe9a6f960f241990eeeb56fa1c0d0f9819bdb81b5ed",
+          "first_field": "第六章::5 种项目生命周期类型概念"
+        },
+        "迭代型和增量型的区别": {
+          "hash": "3bb3021c3fe9c9a4115b8afd4e5f2c9afc73df775ef3a8923cadae8dddb02576",
+          "first_field": "第六章::迭代型和增量型的区别"
+        },
+        "各生命周期的特点区别表": {
+          "hash": "f298fd822d5b19a8f09e0942c3aa687c9ce9074be0a1ee1bfdb5a4073788b944",
+          "first_field": "第六章::各生命周期的特点区别表"
+        },
+        "项目管理过程组": {
+          "hash": "3fda595530100875e4aacc635b854f2a21f79364759adf3b3ba27e2c5574b167",
+          "first_field": "第六章::项目管理过程组"
+        },
+        "适应型项目中的过程组": {
+          "hash": "b2a5a6ff11f2ac902401ae8088eccab94381f5ae00befe3ecc914ff88f595c1f",
+          "first_field": "第六章::适应型项目中的过程组"
+        },
+        "项目管理十大知识领域": {
+          "hash": "7040463512d0d0f5380c4685cf877aad2452858dcbbb0982668cc8f2618d70f1",
+          "first_field": "第六章::项目管理十大知识领域"
+        },
+        "十五至尊图49过程": {
+          "hash": "93a58899acd66cf69182f208fd1ef76f67f0399a5ea37776e700639bb8c9a695",
+          "first_field": "第六章::十五至尊图49过程"
+        },
+        "项目绩效域": {
+          "hash": "bb540cabdf7ca41772aaeba33f77ddbb97354e4e8d37a0ca5e67ff23b05a279c",
+          "first_field": "第六章::项目绩效域"
+        },
+        "价值交付系统": {
+          "hash": "3c0446576a3eaaae5aac3e79bffb85587c40116ad6dedbdac79e3edbb8c8902c",
+          "first_field": "第六章::价值交付系统"
+        }
+      }
+    },
+    "第七章": {
+      "subject": "高项",
+      "scope": "",
+      "chapter": "第七章",
+      "deck": "高项::客观题::第七章",
+      "deck_id": 128074118,
+      "tag": "高项/客观题/第07章",
+      "title": "第七章 项目立项管理",
+      "name": "项目立项管理",
+      "out_name": "07_项目立项管理.apkg",
+      "out_rel": "07_项目立项管理.apkg",
+      "source_file": "01.客观题考点 - 第七章 项目立项管理.md",
+      "source": "D:\\Notes\\Dev_Note\\Other_Notes\\高项\\01.客观题考点 - 第七章 项目立项管理.md",
+      "notes": {
+        "项目投资前时期的四个阶段": {
+          "hash": "4c3e9b3a142f281a9eb94e243965adf04fe708f9805d1f87d4b1f83678f66367",
+          "first_field": "第七章::项目投资前时期的四个阶段"
+        },
+        "立项申请概念": {
+          "hash": "151332cb4ddbf444ed4c08f8ead7f0d543f2bc5b2020f49f83706bdba9721401",
+          "first_field": "第七章::立项申请概念"
+        },
+        "项目建议书内容": {
+          "hash": "43f5f71da4606cdd01c8abed294bdfb62d95f647d4c2d671b7c8560d3400cb88",
+          "first_field": "第七章::项目建议书内容"
+        },
+        "项目进行可行性研究包括": {
+          "hash": "9c5ff360df606cf75558744a9ada886b214f48cfe2f254470a73796a51b60001",
+          "first_field": "第七章::项目进行可行性研究包括"
+        },
+        "技术可行性分析": {
+          "hash": "56875a8d16ff2e6f47b691520b32ad173882372de3a769afef3d9d0d8ce1dfa3",
+          "first_field": "第七章::技术可行性分析"
+        },
+        "经济可行性分析": {
+          "hash": "f656929f1769cb413a2b1117a4dc3dd4af0f657afeebae23fb1c8af47fc5da90",
+          "first_field": "第七章::经济可行性分析"
+        },
+        "社会效益可行性分析": {
+          "hash": "589888e61fd0f00919d3af8f3dfdc6090de96939cc1bf533b4a1e2391944e91c",
+          "first_field": "第七章::社会效益可行性分析"
+        },
+        "运行环境可行性分析": {
+          "hash": "6762e9a79772f6b661dddc612bf761f1fd1dfe6788025061c413b199698eb571",
+          "first_field": "第七章::运行环境可行性分析"
+        },
+        "可行性研究概念": {
+          "hash": "760a8c08bd52495efb5131ae678e26be8345b3c1e6386cfe1daa0b6ceffbed28",
+          "first_field": "第七章::可行性研究概念"
+        },
+        "辅助（功能）研究": {
+          "hash": "6a99f2a853b655a0bde0d84b625fbdbdb8151cf8025ecaa9bdb5bfdb9606da72",
+          "first_field": "第七章::辅助（功能）研究"
+        },
+        "辅助研究的作用或什么时候需要辅助研究": {
+          "hash": "596d8f0f49d1e0ccb248442c22b8d1c667d6470f246bf551bbcf893b0b3dc003",
+          "first_field": "第七章::辅助研究的作用或什么时候需要辅助研究"
+        },
+        "初步可行性研究的作用": {
+          "hash": "52e9a988fd07a8466516ef4a5691dad9e52cd329cb830ff429cdaa6cf13f01a6",
+          "first_field": "第七章::初步可行性研究的作用"
+        },
+        "详细可行性研究的基本原则": {
+          "hash": "1a37098cc6f7c9a094b5ef764bce89fb21a76958131230001b10df42948bbcf8",
+          "first_field": "第七章::详细可行性研究的基本原则"
+        },
+        "详细可行性研究的方法": {
+          "hash": "ca0e273ef8f36736dbd262b2f99b42bae4d3d98ece9360d64c4cbd1b7f74ebff",
+          "first_field": "第七章::详细可行性研究的方法"
+        },
+        "初步可行性研究和详细可行性研究的内容": {
+          "hash": "b6ee88dc08ef26b4bf4f71d7936049d9bebad2833c5cfbc395f395a8f2153113",
+          "first_field": "第七章::初步可行性研究和详细可行性研究的内容"
+        },
+        "项目评估": {
+          "hash": "b483fe140d3d1259e8242c9c9f69dce8ef680ef48ae64eefe3647dae03f46660",
+          "first_field": "第七章::项目评估"
+        },
+        "项目评估的依据": {
+          "hash": "d015e41c3e08067c126a38aef4639acac4d2267bd07dff1202c56291b2289797",
+          "first_field": "第七章::项目评估的依据"
+        },
+        "项目评估工作的程序": {
+          "hash": "7e33637810316a3bc5f0c52dd0e9ac5bf64b8a616d4c6ec6a8fcadaddf3235c7",
+          "first_field": "第七章::项目评估工作的程序"
+        },
+        "项目评估报告内容大纲内容": {
+          "hash": "6812dc1bf00054b9d0424e67275e6d5b38741bcf58bf25872ec46a1731e0b039",
+          "first_field": "第七章::项目评估报告内容大纲内容"
+        }
+      }
+    }
+  },
+  "sources": {
+    "01.客观题考点 - 第六章 项目管理概论.md": {
+      "file": "01.客观题考点 - 第六章 项目管理概论.md",
+      "chapter": "第六章",
+      "mtime_ns": 1794311448114094000,
+      "mtime": "2026-11-10 19:50:48",
+      "size": 64973,
+      "sha256": "58b381b604a0c6a68f52afda3fcab61db77819f7fd0ae5d60fe8d52c351ab246",
+      "recorded_at": "2026-11-10T20:20:22+08:00"
+    },
+    "01.客观题考点 - 第七章 项目立项管理.md": {
+      "file": "01.客观题考点 - 第七章 项目立项管理.md",
+      "chapter": "第七章",
+      "mtime_ns": 1794308380052738500,
+      "mtime": "2026-11-10 18:59:40",
+      "size": 16220,
+      "sha256": "35946151fe77f0154cdebe8fa95641e3fc64ed0510571f9a786a1f667fe69b59",
+      "recorded_at": "2026-11-10T20:20:22+08:00"
+    }
+  }
+}

@@ -1,0 +1,21 @@
+[project]
+name = "anki-generate"
+version = "0.1.0"
+description = "将软考高项考点 Markdown 按章节生成 Anki apkg 增量卡片包"
+requires-python = ">=3.11"
+dependencies = [
+    "markdown-it-py>=3.0",
+    "genanki>=0.13",
+    "PyYAML>=6.0",
+    "beautifulsoup4>=4.12",
+]
+
+[tool.uv]
+package = false
+
+[dependency-groups]
+dev = ["pytest>=8.0"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

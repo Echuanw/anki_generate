@@ -1,0 +1,56 @@
+# 考点卡片生成配置（多卡片源）
+#
+# 一个「卡片源」= 一个科目 = 一组独立的 MD 目录 / 牌组 / 标签 / Anki 笔记类型。
+# 新增科目：复制 sources 下任意一个节点，改动 name / source_dir / source_glob，
+#           把 enabled 改为 true 即可；其余字段可省略，会按 name 自动派生且不会与已有源冲突。
+#
+# ⚠️ 高项节点的 model_id / id_salt / scope 为「兼容旧版」的固化值，一经导入 Anki 不得修改，
+#    否则会新建重名笔记类型、改变 note guid，切断增量更新链。
+#
+# scope 是该源的命名空间，参与 note guid、快照键、输出子目录：
+#   - 空字符串 ""：兼容旧版单源，guid / 键名 / 产物路径均不加前缀（高项专用，勿改）；
+#   - 省略     ：默认取 name，例如 "新科目"，该源的一切标识自动与其它源隔离。
+# ===================================================================
+# 全局配置（所有卡片源共用）
+# ===================================================================
+output_dir: "output"
+state_dir: ".state"
+
+# 最近更新时间判定：文件 mtime_ns + size 与上次生成记录一致则跳过，不生成 apkg。
+mtime_guard: true
+# 兜底：mtime/size 都未变但内容 hash 变化时，仍按「已更新」处理，避免云同步/复制导致漏更新。
+content_hash_guard: true
+
+# ===================================================================
+# 卡片源列表（List 节点；复制任一节点即可新增科目）
+# ===================================================================
+sources:
+  # ---------- 卡片源 1：高项（正式使用，兼容旧版，勿改 ID） ----------
+  - name: "高项"
+    enabled: true
+    source_dir: "D:/Notes/Dev_Note/Other_Notes/高项"
+    # 自动发现：一个文档 = 一章 = 一个 apkg。后续新增章节按此命名放入目录即可，无需改配置。
+    source_glob: "01.客观题考点 - 第*章*.md"
+    # 可选覆盖：非空时只处理列出的文件（临时只跑某几章、或接入不符合命名规则的文档）
+    source_files: []
+    note_type: "高项·考点填空卡"
+    model_id: 1607392319          # ⚠️ 不得修改
+    id_salt: "anki_generate_v1"   # ⚠️ 不得修改（决定 deck_id）
+    scope: ""                     # ⚠️ 不得修改（空 = 沿用旧版 guid / 快照键 / 输出根目录）
+    deck_prefix: "高项::客观题"
+    tag_prefix: "高项/客观题"
+    # D10 白名单：表格第一行（表头行）默认不挖空；命中白名单的表头单元格仍参与挖空
+    # 形如：{chapter: "第六章", point: "运营与项目管理对比", cell: "对比维度"}
+    first_row_whitelist: []
+
+  # ---------- 卡片源 2：新科目（示例模板，目录尚未创建，默认不启用） ----------
+  # 启用步骤：1) 建好 source_dir 目录并放入 `01.考点 - 第X章 章名.md`；
+  #           2) 把 enabled 改成 true；3) 正常运行 build.py 即可。
+  # note_type / model_id / id_salt / scope / deck_prefix / tag_prefix 全部省略，
+  # 由 name 自动派生，保证与「高项」的 guid、笔记类型、牌组、标签互不干扰。
+  - name: "新科目"
+    enabled: false
+    source_dir: "D:/Notes/Dev_Note/Other_Notes/新科目"
+    source_glob: "01.考点 - 第*章*.md"
+    source_files: []
+    first_row_whitelist: []
