@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "generated_at": "2026-12-22T13:59:23+08:00",
+  "generated_at": "2026-12-22T17:08:35+08:00",
   "chapters": {
     "第六章": {
       "subject": "高项",
@@ -81,7 +81,7 @@
           "first_field": "第六章::PMO及其类型"
         },
         "PMO向项目经理提供支持的方式": {
-          "hash": "7add374d336bc44e6b3f052e249ff3e225c514d82b4c01b5787025ffa3681ef9",
+          "hash": "3a9eaa5d7655f478059d43449c7ac9411bc79b0627c5c8630d2b0b9fbfff169a",
           "first_field": "第六章::PMO向项目经理提供支持的方式"
         },
         "产品": {
@@ -93,7 +93,7 @@
           "first_field": "第六章::项目经理"
         },
         "项目经理需要积极地与组织内其他项目经理互动": {
-          "hash": "91d1e341560a05a6a4da582f6005382922fd32ccef43eb7e5ac0eed3add40a9f",
+          "hash": "b6a866b712631f2dbc807d512537f5e346b13b6ec4d61e6ac12fc8fc903cfb33",
           "first_field": "第六章::项目经理需要积极地与组织内其他项目经理互动"
         },
         "项目经理应该展现价值": {
@@ -153,8 +153,12 @@
           "first_field": "第六章::项目管理十大知识领域"
         },
         "十五至尊图49过程": {
-          "hash": "aa2f6ccb7fa65b3683a020ad49c4a5e272d35c5c6a85b9bb5067a27f31570e02",
+          "hash": "ac4c2d5ef893d244513575e791150cd61ebf614f17df6552ec2bb72e743b2b62",
           "first_field": "第六章::十五至尊图49过程"
+        },
+        "十五至尊图49过程逆向": {
+          "hash": "4b0042c4a279d982c28af4d3ffbd0e13dbbc6dd444b59cf23c383499615be212",
+          "first_field": "第六章::十五至尊图49过程逆向"
         },
         "项目绩效域": {
           "hash": "bb540cabdf7ca41772aaeba33f77ddbb97354e4e8d37a0ca5e67ff23b05a279c",
@@ -185,15 +189,15 @@
           "first_field": "第七章::项目投资前时期的四个阶段"
         },
         "立项申请概念": {
-          "hash": "0239e503052f22c038ce19156a67742b08314f6de0a64605370969203d6d8b1c",
+          "hash": "5d3622489b0904aa4efed8bbe237214352c5158ae40bda135a450fcd2ac1f476",
           "first_field": "第七章::立项申请概念"
         },
         "项目进行可行性研究包括": {
-          "hash": "9c5ff360df606cf75558744a9ada886b214f48cfe2f254470a73796a51b60001",
+          "hash": "691539e99495b32f867722670cb699b22aad9cc1a4e34258c7134ef38a017bd1",
           "first_field": "第七章::项目进行可行性研究包括"
         },
         "技术可行性分析的内容": {
-          "hash": "116d3963fe17cba9e2d10a33208c52e8c9b38a55aabd44b72d94be73640b9e94",
+          "hash": "c6135f009f0cd0fd0444e29140803a54c0b3c7fbf8653806b8bf80abf7e0f4fe",
           "first_field": "第七章::技术可行性分析的内容"
         },
         "经济可行性分析": {
@@ -201,7 +205,7 @@
           "first_field": "第七章::经济可行性分析"
         },
         "社会效益可行性分析": {
-          "hash": "589888e61fd0f00919d3af8f3dfdc6090de96939cc1bf533b4a1e2391944e91c",
+          "hash": "e7f9288fbafd2b41a6c017921ae6365aa8ddd2f5b6fa0ba23d4ec78e2574c316",
           "first_field": "第七章::社会效益可行性分析"
         },
         "运行环境可行性分析": {
@@ -209,19 +213,19 @@
           "first_field": "第七章::运行环境可行性分析"
         },
         "可行性研究概念": {
-          "hash": "760a8c08bd52495efb5131ae678e26be8345b3c1e6386cfe1daa0b6ceffbed28",
+          "hash": "f43d8bbe62ece375d99bebfa282675e6eef6aeba0ef5ca22c25dcc24e0116e63",
           "first_field": "第七章::可行性研究概念"
         },
         "辅助（功能）研究": {
-          "hash": "f12c897c6c9d4b5138802b6005da312db9b497de74db9d62d0de70d1f8bcb64e",
+          "hash": "a15c34ddbc3aba06ce9ad3ea611e0de58b58ff4b2704b2b102531fc9e24fa1be",
           "first_field": "第七章::辅助（功能）研究"
         },
         "辅助研究的作用或什么时候需要辅助研究": {
-          "hash": "596d8f0f49d1e0ccb248442c22b8d1c667d6470f246bf551bbcf893b0b3dc003",
+          "hash": "c63ec5c8ace61ee72c39a5d3260f285183af4b248b903dd6d65fd99dc44db3a1",
           "first_field": "第七章::辅助研究的作用或什么时候需要辅助研究"
         },
         "初步可行性研究的作用": {
-          "hash": "52e9a988fd07a8466516ef4a5691dad9e52cd329cb830ff429cdaa6cf13f01a6",
+          "hash": "f68fd0575ca01b18e43c75f38d372157e1d3316132af0d399d3d8a53c6d77cd6",
           "first_field": "第七章::初步可行性研究的作用"
         },
         "详细可行性研究的基本原则": {
@@ -229,28 +233,28 @@
           "first_field": "第七章::详细可行性研究的基本原则"
         },
         "详细可行性研究的方法": {
-          "hash": "7815178d131b6e6c8719e35b6eb9eb76e04df187fadfa78a259cc62aac37d6aa",
+          "hash": "33ac9c866f91526b33ce06e221a49a4e178f4a5c83b487ac26cff0484e648e03",
           "first_field": "第七章::详细可行性研究的方法"
         },
         "初步可行性研究和详细可行性研究的内容": {
-          "hash": "4beb89229dae7e11702f7e9fc53c0de4c796c9ff423dad9e1da7b874028abb1a",
+          "hash": "9a4bca6a76379d388505e6ff102a9153423042f39cf37bbe64ef71f29b7ec21a",
           "first_field": "第七章::初步可行性研究和详细可行性研究的内容"
         },
         "项目评估": {
-          "hash": "b3c0c076803d61abb5b77622f49c78f71713d3a2e863c93fa479c6be9bc6dfd0",
+          "hash": "2bbb61a8f57c68f265b505bdda09f629787562b90e53bac895474f7672accf96",
           "first_field": "第七章::项目评估"
-        },
-        "项目评估的依据": {
-          "hash": "d015e41c3e08067c126a38aef4639acac4d2267bd07dff1202c56291b2289797",
-          "first_field": "第七章::项目评估的依据"
-        },
-        "项目评估工作的程序顺序": {
-          "hash": "cb21855dad24c25ca4940ac29b540a043fdc0b4fb40d2af877b44aacdc1f747b",
-          "first_field": "第七章::项目评估工作的程序顺序"
         },
         "项目评估报告内容大纲内容": {
           "hash": "6812dc1bf00054b9d0424e67275e6d5b38741bcf58bf25872ec46a1731e0b039",
           "first_field": "第七章::项目评估报告内容大纲内容"
+        },
+        "项目评估的依据": {
+          "hash": "77a95572b721c76bb1fb533b3a503edd829d090ca1da46802f8bfec2cd34962c",
+          "first_field": "第七章::项目评估的依据"
+        },
+        "项目评估工作的程序顺序": {
+          "hash": "27dd273cb018118391261755530c07b8d45a4c39cbf30efda316e74bcfb31a6d",
+          "first_field": "第七章::项目评估工作的程序顺序"
         }
       }
     }
@@ -259,20 +263,20 @@
     "01.客观题考点 - 第六章 项目管理概论.md": {
       "file": "01.客观题考点 - 第六章 项目管理概论.md",
       "chapter": "第六章",
-      "mtime_ns": 1797916893759777200,
-      "mtime": "2026-12-22 13:21:33",
-      "size": 66791,
-      "sha256": "7116ba83997fdbfccf507205cdd024ce0b0b53282b7a23b7e8660d7bce959940",
-      "recorded_at": "2026-12-22T13:59:23+08:00"
+      "mtime_ns": 1797925623579439700,
+      "mtime": "2026-12-22 15:47:03",
+      "size": 71065,
+      "sha256": "e0e5ee9bfe2a24c523f573c9ad10d402456903e47b815816045dc6194b4ee1ce",
+      "recorded_at": "2026-12-22T16:47:52+08:00"
     },
     "01.客观题考点 - 第七章 项目立项管理.md": {
       "file": "01.客观题考点 - 第七章 项目立项管理.md",
       "chapter": "第七章",
-      "mtime_ns": 1797903083453707800,
-      "mtime": "2026-12-22 09:31:23",
-      "size": 15297,
-      "sha256": "2bc2bcb80bff47d1de751c8083943d80a10d9deabb4f826ffc9bc537a0b72754",
-      "recorded_at": "2026-12-22T13:59:23+08:00"
+      "mtime_ns": 1797930039066918000,
+      "mtime": "2026-12-22 17:00:39",
+      "size": 15469,
+      "sha256": "5ee86f04745df691f4bac89d7b96f3933d300aaaad28b82ce91c110c1e1e619d",
+      "recorded_at": "2026-12-22T17:08:35+08:00"
     }
   }
 }
