@@ -53,6 +53,7 @@
      ▼
      │  ⑧ 报告与清单落盘           builder.py  build_report / build_summary / write_package_list
      │     · delete_list_NN.txt（有删除项时）、report_all.txt（汇总）、generated_packages.txt
+     │     · 删除项按标题升序；章节条目、包名条目按（卡片源、章号）升序
      ▼
      │  ⑨ 自动确认快照             cli.py + snapshot.py  confirm()
      │     · 落盘后直接提交本次章节的 pending 到 snapshot.json（先备份 .bak.json）
@@ -102,6 +103,7 @@
 
 ### ⑧ 报告落盘（builder.py）
 - 只要不是「全部文档失败」，就按各文档 `out_subdir` 在有删除项时写 `delete_list_NN.txt`，根目录写 `report_all.txt` 与 `generated_packages.txt`。全部失败时不创建任何 output 产物。
+- 排序：逐文档章节条目按（卡片源、章号）升序；删除项按标题升序；`generated_packages.txt` 按路径升序。
 
 ---
 
@@ -179,4 +181,4 @@
 
 ---
 
-> 详细架构与决策记录见 `ARCHITECTURE.md` 与 `docs/高项考点卡片-需求规格.md`。
+> 详细架构与决策记录见 `docs/ARCHITECTURE.md` 与 `docs/高项考点卡片-需求规格.md`。

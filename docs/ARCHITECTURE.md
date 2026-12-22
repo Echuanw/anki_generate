@@ -166,7 +166,7 @@ flowchart TD
     - **差分**（`compute_diff`）：以考点标题为键，比较 `content_hash = sha256(首字段 + 正面HTML + 反面HTML + 章节字段)`，得出新增 / 内容变更 / 未变更 / 应删除；对「删除 + 新增」用 `SequenceMatcher(≥0.6)` 给出疑似重命名提示。
     - **异常隔离**：`DuplicateTitleError` 与任意 `Exception` 都在文档级捕获，输出到 stderr 与汇总报告；失败文档不写 apkg、不写 pending、不改已确认快照，退出码 2。其他文档照常完成。
 
-4.3 **阶段 2 — 汇总落盘**：只要不是「全部文档失败」，就按各文档的 `out_subdir` 在有删除项时写 `delete_list_<章号>.txt`，并在 `output/` 根目录写汇总全部卡片源的 `report_all.txt` 与**本次新生成包清单 `generated_packages.txt`**（`write_package_list()`，只含真正写出的 apkg 相对路径；无新包时写 `count=0` 空清单）。**汇总前对本次写过 pending 的章节自动确认**（`confirm()` 提交 `snapshot.json` 并备份 `.bak.json`；`--dry-run` 不确认）。全部失败时不创建任何 `output/` 产物。
+4.3 **阶段 2 — 汇总落盘**：只要不是「全部文档失败」，就按各文档的 `out_subdir` 在有删除项时写 `delete_list_<章号>.txt`，并在 `output/` 根目录写汇总全部卡片源的 `report_all.txt` 与**本次新生成包清单 `generated_packages.txt`**（`write_package_list()`，只含真正写出的 apkg 相对路径并按路径升序；无新包时写 `count=0` 空清单）。**逐文档条目按（卡片源配置顺序、章号）升序排列，删除项按标题升序**。**汇总前对本次写过 pending 的章节自动确认**（`confirm()` 提交 `snapshot.json` 并备份 `.bak.json`；`--dry-run` 不确认）。全部失败时不创建任何 `output/` 产物。
 
 4.4 **退出码**：`0` 正常（含跳过、含部分卡片源被跳过）、`1` 环境/前置错误（配置唯一性校验失败、显式白名单文件不存在、无匹配文档、`--source` 未命中、`--confirm` 时 pending 快照损坏）、`2` 至少一个文档处理失败。主流程中 `snapshot.json` 版本不匹配只降级为警告并按「快照缺失」生成全量包，不会终止运行。单个卡片源目录不存在**不算错误**（用户可预先配置尚未创建的科目）。
 

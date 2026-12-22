@@ -74,7 +74,8 @@ def _search_expr(chapter: RenderedChapter, title: str) -> str:
 
 
 def deletion_items(chapter: RenderedChapter, diff: Diff) -> list[tuple[str, str]]:
-    return [(title, _search_expr(chapter, title)) for title in diff.deleted]
+    # 删除项按标题升序排列
+    return [(title, _search_expr(chapter, title)) for title in sorted(diff.deleted)]
 
 
 def build_report(

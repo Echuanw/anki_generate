@@ -45,7 +45,7 @@ def write_package_list(
         f"# generated_at={datetime.now().astimezone().isoformat(timespec='seconds')}",
         f"# count={len(packages)}",
         f"# pending_updated={1 if pending_updated else 0}",
-        *packages,
+        *sorted(packages),
     ]
     (out_dir / PACKAGE_LIST_NAME).write_text("\n".join(lines) + "\n", encoding="utf-8")
 
@@ -142,6 +142,9 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         sources = hit
 
+    # 卡片源配置顺序索引：供逐文档结果与清单按升序排列
+    source_order = {scfg.name: i for i, scfg in enumerate(sources)}
+
     bypass = bool(args.force or args.full)
     use_gate = cfg.mtime_guard and not bypass
     gate = snap.gate_sources(cfg.state_dir) if use_gate else {}
@@ -178,7 +181,8 @@ def main(argv: list[str] | None = None) -> int:
             err = "[错误] 下列源文件不存在：\n" + "\n".join(f"  {p}" for p in missing)
             print(err, file=sys.stderr)
             results.append(_result(
-                "、".join(p.name for p in missing), "error", subject=scfg.name, error=err
+                "、".join(p.name for p in missing), "error", subject=scfg.name, error=err,
+                sort=(source_order.get(scfg.name, 0), 10 ** 9),
             ))
             continue
 
@@ -189,7 +193,8 @@ def main(argv: list[str] | None = None) -> int:
                 err = f"[错误] 无法读取或解析文档：{type(exc).__name__}: {exc}"
                 print(err, file=sys.stderr)
                 results.append(_result(
-                    path.name, "error", subject=scfg.name, error=err
+                    path.name, "error", subject=scfg.name, error=err,
+                    sort=(source_order.get(scfg.name, 0), 10 ** 9),
                 ))
                 continue
             if args.chapter and not _matches(meta, args.chapter):
@@ -216,7 +221,8 @@ def main(argv: list[str] | None = None) -> int:
         meta, scfg = metas[path]
         print(err, file=sys.stderr)
         results.append(_result(
-            path.name, "error", subject=meta.subject, chapter=meta.key, error=err
+            path.name, "error", subject=meta.subject, chapter=meta.key, error=err,
+            sort=(source_order.get(meta.subject, 0), meta.num),
         ))
 
     if not metas and not results:
@@ -237,7 +243,10 @@ def main(argv: list[str] | None = None) -> int:
     generated_pkgs: list[str] = []
     pending_updated = False
     confirmed_keys: list[str] = []
-    for path, (meta, scfg) in metas.items():
+    # 按（卡片源配置顺序、章号）升序处理，包清单、删除清单与报告随同升序
+    for path, (meta, scfg) in sorted(
+        metas.items(), key=lambda kv: (source_order.get(kv[1][1].name, 0), kv[1][0].num)
+    ):
         if path in collided:
             continue
         chap_out = out_dir / meta.out_subdir if meta.out_subdir else out_dir
@@ -256,6 +265,7 @@ def main(argv: list[str] | None = None) -> int:
                     detail=st.detail,
                     old_pkg=meta.out_rel, old_pkg_exists=old.exists(),
                     old_delete_exists=old_delete.exists(), old_delete_file=meta.delete_rel,
+                    sort=(source_order.get(meta.subject, 0), meta.num),
                 ))
                 continue
 
@@ -264,6 +274,7 @@ def main(argv: list[str] | None = None) -> int:
                 results.append(_result(
                     path.name, "no_section", subject=meta.subject, chapter=meta.key,
                     detail="未找到「## 二、考点集锦」，未生成 apkg、未写快照",
+                    sort=(source_order.get(meta.subject, 0), meta.num),
                 ))
                 continue
 
@@ -301,6 +312,7 @@ def main(argv: list[str] | None = None) -> int:
                     + ("" if pkg_name else "；无新增/变更笔记，未生成 apkg")
                 ),
                 pkg=meta.out_rel if pkg_name else "", count=len(points), deletions=dels,
+                sort=(source_order.get(meta.subject, 0), meta.num),
             ))
             report_jobs.append((meta.num, delete_list, bool(dels), meta.out_subdir))
             reports_to_print.append(report)
@@ -308,7 +320,8 @@ def main(argv: list[str] | None = None) -> int:
             err = exc.report()
             print(err, file=sys.stderr)
             results.append(_result(
-                path.name, "error", subject=meta.subject, chapter=meta.key, error=err
+                path.name, "error", subject=meta.subject, chapter=meta.key, error=err,
+                sort=(source_order.get(meta.subject, 0), meta.num),
             ))
         except Exception as exc:
             err = (
@@ -317,8 +330,12 @@ def main(argv: list[str] | None = None) -> int:
             )
             print(err, file=sys.stderr)
             results.append(_result(
-                path.name, "error", subject=meta.subject, chapter=meta.key, error=err
+                path.name, "error", subject=meta.subject, chapter=meta.key, error=err,
+                sort=(source_order.get(meta.subject, 0), meta.num),
             ))
+
+    # 逐文档结果按（卡片源配置顺序、章号）升序排列；无章号条目排最后
+    results.sort(key=lambda r: r.get("sort", (10 ** 9, 10 ** 9)))
 
     # ---- 阶段 2：汇总与报告落盘；全部文档失败时不创建任何产物 ----
     if args.dry_run:
