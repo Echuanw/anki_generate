@@ -37,8 +37,8 @@ def write_package_list(
 ) -> None:
     """覆盖写清单；即使本次没有新包也要写空清单，防止读到旧结果。
 
-    pending_updated 表示本次是否写入了待确认快照，作为记录保留；快照提交仍由
-    用户手动执行 --confirm，run_daily.bat 不再据此弹出交互提示。
+    pending_updated 表示本次是否写入了待确认快照，作为记录保留；快照默认在
+    落盘后自动确认提交，--confirm 保留为手动兜底入口。
     """
     lines = [
         "# 本次运行实际写出的 apkg（相对 output 目录），供人工核对；不再自动打开。",
@@ -112,8 +112,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--source", help="只处理指定卡片源（config.yaml sources 节点的 name）")
     ap.add_argument("--all", action="store_true", help="处理全部章节（默认）")
     ap.add_argument("--dry-run", action="store_true", help="只出报告，不写 apkg、不写 pending")
-    ap.add_argument("--full", action="store_true", help="全量包：包含本章全部考点，并忽略 mtime 判定")
-    ap.add_argument("--incremental", action="store_true", help="增量包：只含新增 + 内容变更（默认）")
+    ap.add_argument("--full", action="store_true", help="忽略 mtime 判定，强制重算所有章节（包默认即全量）")
+    ap.add_argument("--incremental", action="store_true", help="增量包：只含新增 + 内容变更（默认全量）")
     ap.add_argument("--force", action="store_true", help="忽略最近更新时间判定，强制重新分析全部候选文档")
     ap.add_argument("--confirm", action="store_true", help="导入并人工删除完成后提交快照")
     ap.add_argument("--out", help="覆盖输出目录")
@@ -232,10 +232,11 @@ def main(argv: list[str] | None = None) -> int:
         base = snap.empty()
 
     # ---- 阶段 1：逐文档独立处理，任一文档报错只终止该文档 ----
-    report_jobs: list[tuple[int, str, str, bool, str]] = []
+    report_jobs: list[tuple[int, str, bool, str]] = []
     reports_to_print: list[str] = []
     generated_pkgs: list[str] = []
     pending_updated = False
+    confirmed_keys: list[str] = []
     for path, (meta, scfg) in metas.items():
         if path in collided:
             continue
@@ -268,8 +269,8 @@ def main(argv: list[str] | None = None) -> int:
 
             rendered = render_chapter(parsed, scfg)
             diff = compute_diff(rendered, base)
-            full = bool(args.full or diff.snapshot_missing)
-            mode = "全量 --full" if full else "增量 --incremental"
+            full = bool(not args.incremental or diff.snapshot_missing)
+            mode = "全量" if full else "增量 --incremental"
             points = rendered.points if full else (diff.added + diff.changed)
             pkg_name = meta.out_name if points else None
 
@@ -283,6 +284,7 @@ def main(argv: list[str] | None = None) -> int:
                     make_record(path, meta.namespace, meta.source_key),
                 )
                 pending_updated = True
+                confirmed_keys.append(meta.namespace)
 
             media_count = len({name for rp in points for name, _ in rp.media})
             report, delete_list = build_report(
@@ -300,7 +302,7 @@ def main(argv: list[str] | None = None) -> int:
                 ),
                 pkg=meta.out_rel if pkg_name else "", count=len(points), deletions=dels,
             ))
-            report_jobs.append((meta.num, report, delete_list, bool(dels), meta.out_subdir))
+            report_jobs.append((meta.num, delete_list, bool(dels), meta.out_subdir))
             reports_to_print.append(report)
         except DuplicateTitleError as exc:
             err = exc.report()
@@ -319,20 +321,34 @@ def main(argv: list[str] | None = None) -> int:
             ))
 
     # ---- 阶段 2：汇总与报告落盘；全部文档失败时不创建任何产物 ----
-    mode_note = "dry-run 试运行" if args.dry_run else ("全量 --full" if args.full else "增量 --incremental")
+    if args.dry_run:
+        mode_note = "dry-run 试运行"
+    elif args.incremental:
+        mode_note = "增量 --incremental"
+    else:
+        mode_note = "全量（默认）"
     if args.force:
         mode_note += " + --force"
     if use_gate:
         mode_note += " + mtime 最近更新时间判定"
+
+    # 自动确认：本次写过 pending 的章节，落盘前直接提交快照（--dry-run 不提交）。
+    auto_confirmed: list[str] = []
+    if pending_updated and not args.dry_run:
+        for key in confirmed_keys:
+            if snap.confirm(cfg.state_dir, key):
+                auto_confirmed.append(key)
+    if auto_confirmed:
+        mode_note += f" + 自动确认快照（{'、'.join(auto_confirmed)}）"
+
     summary = build_summary(results, cfg, mode_note, source_lines)
 
     failed_all = bool(results) and all(r["status"] == "error" for r in results)
     if not failed_all:
         out_dir.mkdir(parents=True, exist_ok=True)
-        for num, report, delete_list, has_del, subdir in report_jobs:
+        for num, delete_list, has_del, subdir in report_jobs:
             target = out_dir / subdir if subdir else out_dir
             target.mkdir(parents=True, exist_ok=True)
-            (target / f"report_{num:02d}.txt").write_text(report, encoding="utf-8")
             if has_del:
                 (target / f"delete_list_{num:02d}.txt").write_text(delete_list, encoding="utf-8")
         (out_dir / "report_all.txt").write_text(summary, encoding="utf-8")

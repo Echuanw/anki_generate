@@ -137,7 +137,7 @@ def build_report(
             lines.append(f"    {expr}")
     lines += [
         "",
-        "操作顺序：导入 apkg -> 按上方搜索式核对并删除 -> 执行 --confirm -> 再同步 AnkiWeb",
+        "操作顺序：导入 apkg -> 按上方搜索式核对并删除旧卡 -> 同步 AnkiWeb（快照已在生成后自动确认）",
     ]
     report = "\n".join(lines) + "\n"
 
@@ -198,7 +198,7 @@ def build_summary(
         if r["status"] == "skipped" and r.get("old_delete_exists"):
             lines.append(
                 f"  注意：output/{r['old_delete_file']} 仍存在，上次运行的删除清单可能尚未完成；"
-                "请核对删除后再 --confirm。"
+                "请核对并删除旧卡。"
             )
         if r.get("error"):
             for row in r["error"].splitlines():
@@ -226,7 +226,7 @@ def build_summary(
 
     lines += [
         "",
-        "操作顺序：导入本次生成的 apkg -> 按搜索式核对并删除 -> --confirm -> 再同步 AnkiWeb",
+        "操作顺序：导入本次生成的 apkg -> 按搜索式核对并删除旧卡 -> 同步 AnkiWeb（快照已在生成后自动确认）",
     ]
     return "\n".join(lines) + "\n"
 

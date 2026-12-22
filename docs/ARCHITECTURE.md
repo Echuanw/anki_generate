@@ -10,7 +10,7 @@
 
 ## 1. 项目定位与核心思路
 
-1.1 **目标**：把《信息系统项目管理师（软考高项）客观题考点》各章 Markdown 中「二、考点集锦」的内容，转成 Anki 填空卡片；MD 更新后能增量出包，尽量不破坏已刷卡的复习进度。
+1.1 **目标**：把《信息系统项目管理师（软考高项）客观题考点》各章 Markdown 中「二、考点集锦」的内容，转成 Anki 填空卡片；MD 更新后默认全量出包，尽量不破坏已刷卡的复习进度。
 
 1.2 **一个文档 = 一章 = 一个 .apkg 包**。`config.yaml` 的 `sources` 是卡片源列表，一个节点 = 一个科目（独立源目录 / 命名规则 / 笔记类型 / 牌组 / 标签 / 命名空间）；各源按自己的 `source_glob` 自动发现，新增章节只需按命名放入目录，新增科目只需复制一个配置节点。生成逻辑（解析、渲染、差分、打包、模板）各源完全复用。
 
@@ -24,7 +24,7 @@
 1.5 **三个不可动摇的稳定性约束**（写进代码与配置）：
     - `guid = genanki.guid_for(*meta.guid_prefix, 考点标题)`；高项的 `guid_prefix` 恰为 `(章节,)`，与旧版逐字一致，新增科目为 `(scope, 章节)`。只由命名空间与标题派生，**绝不能拼内容 hash**，否则内容一改 guid 就变，导入会变成重复卡。
     - 每个源各有 `model_id` / `id_salt` / `note_type` / `deck_prefix` / `tag_prefix`，一旦使用不得修改；`deck_id = stable_id(id_salt, "deck", 章节)`。ID 漂移会让 Anki 新建重名笔记类型（`-1`、`-2`…）并切断更新链。
-    - 快照采用**两阶段提交**：生成包只写 `pending`，人工确认导入完成后才 `--confirm` 写入 `snapshot.json`。
+    - 快照采用**两阶段提交**：生成包只写 `pending`，报告落盘后**自动确认**写入 `snapshot.json`；`--confirm` 保留为手动兜底入口。
 
 1.6 **v4.4 多源隔离的关键设计——`scope` 命名空间**：高项节点 `scope: ""`（兼容旧版），新增节点省略 `scope` 时默认取 `name`。它统一作用于 ① note guid ② 第一字段 ③ 快照 `chapters` / `sources` 的键 ④ 输出子目录。高项因此**无需迁移快照、不会触发全量重建、已导入卡片的复习进度链完整保留**；新增科目的一切标识自动与高项错开。加载时 `Config._validate()` 对 8 类标识做唯一性 fail-fast，防止复制节点忘记改 ID。
 
@@ -51,16 +51,14 @@ anki_generate/
 │   ├── back.html                   # 背面模板（afmt）；v4.3 起含 ag-head 标题栏
 │   └── style.css                   # 暖黄配色、空位/答案/表格/反面图片/夜间模式
 ├── .state/
-│   ├── snapshot.json               # 已确认快照（由 --confirm 生成）
+│   ├── snapshot.json               # 已确认快照（生成后自动确认提交；--confirm 兜底）
 │   └── snapshot.pending.json       # 待确认快照
 │   （snapshot.bak.json 已于 2026-12-20 删除；下次 --confirm 会自动重建）
 ├── output/
 │   ├── 06_项目管理概论.apkg        # 空 scope 的源（高项）落在根目录；一章一包，含本包图片 media
 │   ├── <scope>/                    # 新增科目的独立子目录（如 新科目/06_*.apkg）
 │   │   ├── 06_章名.apkg
-│   │   ├── report_06.txt           # 单章差分报告随包落在同一目录
 │   │   └── delete_list_06.txt      # 删除清单（仅当有删除项时生成）
-│   ├── report_06.txt               # 高项单章差分报告
 │   ├── delete_list_06.txt          # 高项删除清单
 │   ├── generated_packages.txt      # 本次新生成的 apkg 清单（供人工核对；v4.8 起 bat 不再据此自动打开）
 │   ├── report_all.txt              # 全卡片源汇总（始终在根目录）+ 错误明细
@@ -150,24 +148,25 @@ flowchart TD
     P --> R["render_chapter() → 图片改写/正面去图 + 正反面 HTML + 内容 hash"]
     R --> D["compute_diff() 与已确认快照比对"]
     D --> M{"包模式"}
-    M -->|"--full 或快照缺失"| FULL["全部考点"]
-    M -->|"默认增量"| INC["仅 added + changed"]
+    M -->|"默认"| FULL["全部考点"]
+    M -->|"--incremental"| INC["仅 added + changed"]
     FULL --> W["write_package() → apkg"]
     INC --> W
     W --> PD["update_pending()：逐章累加 pending + 源文件指纹"]
     W -.-> MED["genanki media_files：只带本次笔记引用的图片"]
     PD --> REP["build_report() / deletion_items()"]
+    REP --> AC["confirm()：自动提交本次章节快照"]
     SKIP --> SUM
     NS --> SUM
     ERR --> SUM
-    REP --> SUM["汇总 build_summary()"]
+    AC --> SUM["汇总 build_summary()"]
 ```
 
     - **mtime 判定**（`source.classify`）：比对 `mtime_ns + size`；判定视图 = `snapshot.json.sources` + `pending.sources`（pending 覆盖），因此「已生成包但还没 confirm」不会重复生成。五种状态：`new` / `unchanged`（跳过）/ `updated` / `same_mtime_content_changed`（sha256 兜底，防云同步保留时间戳）/ `forced`。
     - **差分**（`compute_diff`）：以考点标题为键，比较 `content_hash = sha256(首字段 + 正面HTML + 反面HTML + 章节字段)`，得出新增 / 内容变更 / 未变更 / 应删除；对「删除 + 新增」用 `SequenceMatcher(≥0.6)` 给出疑似重命名提示。
     - **异常隔离**：`DuplicateTitleError` 与任意 `Exception` 都在文档级捕获，输出到 stderr 与汇总报告；失败文档不写 apkg、不写 pending、不改已确认快照，退出码 2。其他文档照常完成。
 
-4.3 **阶段 2 — 汇总落盘**：只要不是「全部文档失败」，就按各文档的 `out_subdir` 写 `report_<章号>.txt`、有删除项时写 `delete_list_<章号>.txt`，并在 `output/` 根目录写汇总全部卡片源的 `report_all.txt` 与**本次新生成包清单 `generated_packages.txt`**（`write_package_list()`，只含真正写出的 apkg 相对路径；无新包时写 `count=0` 空清单）。全部失败时不创建任何 `output/` 产物。
+4.3 **阶段 2 — 汇总落盘**：只要不是「全部文档失败」，就按各文档的 `out_subdir` 在有删除项时写 `delete_list_<章号>.txt`，并在 `output/` 根目录写汇总全部卡片源的 `report_all.txt` 与**本次新生成包清单 `generated_packages.txt`**（`write_package_list()`，只含真正写出的 apkg 相对路径；无新包时写 `count=0` 空清单）。**汇总前对本次写过 pending 的章节自动确认**（`confirm()` 提交 `snapshot.json` 并备份 `.bak.json`；`--dry-run` 不确认）。全部失败时不创建任何 `output/` 产物。
 
 4.4 **退出码**：`0` 正常（含跳过、含部分卡片源被跳过）、`1` 环境/前置错误（配置唯一性校验失败、显式白名单文件不存在、无匹配文档、`--source` 未命中、`--confirm` 时 pending 快照损坏）、`2` 至少一个文档处理失败。主流程中 `snapshot.json` 版本不匹配只降级为警告并按「快照缺失」生成全量包，不会终止运行。单个卡片源目录不存在**不算错误**（用户可预先配置尚未创建的科目）。
 
@@ -185,20 +184,20 @@ flowchart TD
 | F8 | D10 表格首行排除 | renderer.py `render_point` | 只把**表格第一行**（`find_all("tr")[0]`）内 `<th>` / `<td>` 的 slot 标记 `data-skip`；数据行**含第一列在内**全部挖空；`first_row_whitelist` 可按「章节+考点+单元格」放行表头 |
 | F9 | 正反面生成（D1/D7） | renderer.py | 一考点一卡；正面 `<span class="blank"></span>`（固定 6em，无编号）、反面 `<span class="ans">` 只放答案原文（无编号）；skip 片段两面都保留原文加粗 |
 | F10 | 黄色卡片模板 | templates/ | 正反面均有 `.ag-head` 标题胶囊 + 章节（v4.3 恢复背面）；背面内容区**只显答案**，不含 `{{FrontSide}}`、不重复题干；暖黄 + `.nightMode` |
-| F11 | 两阶段快照 | snapshot.py | `pending`（逐章累加）→ `--confirm` 提交；confirm 前自动备份 `.bak.json`；v1 快照读入时内存迁移到 v2 |
+| F11 | 两阶段快照 | snapshot.py | `pending`（逐章累加）→ 落盘后自动确认提交（`--confirm` 兜底）；confirm 前自动备份 `.bak.json`；v1 快照读入时内存迁移到 v2 |
 | F12 | 四类差分与删除清单 | builder.py | 报告含 Anki 搜索式 `tag:… "考点标题:…"`；删除清单为**候选**，需人工核对 |
 | F13 | 单章报告与运行汇总 | builder.py `build_report` / `build_summary` | 逐文档状态、表头行排除清单、解析 warnings、删除汇总、错误明细、操作顺序 |
 | F14 | apkg 打包 | builder.py `write_package` | genanki 固定 `model_id`、四字段、稳定 guid、分章牌组与标签 |
 | F15 | 错误隔离与部分成功 | cli.py | 包名冲突、D3、任意异常只影响本文档；全部失败不落产物 |
 | F16 | 自动化验收（已移除） | tests/test_pipeline.py | 原 52 个用例，覆盖解析/渲染/快照/差分/打包/CLI 端到端等；测试文件已于 2026-12-20 删除，pytest 回归暂不可用 |
 | F17 | 图片正反面分离（D8） | renderer.py `_resolve_image` / `_rewrite_images` / `_remove_front_images` | MD 图片解析为本地路径；`<img src>` 改写为带 8 位内容 hash 的 basename；正面彻底移除 `<img>` 并清理纯图片段落，反面保留；数字 alt 清空；外链/缺失文件输出 warning |
-| F18 | apkg media 打包 | builder.py `write_package` | 收集本次写入笔记引用到的图片，复制成与 `<img src>` 同名的临时文件传入 `genanki.Package(deck, media_files)`；增量包只带本包需要的图 |
+| F18 | apkg media 打包 | builder.py `write_package` | 收集本次写入笔记引用到的图片，复制成与 `<img src>` 同名的临时文件传入 `genanki.Package(deck, media_files)`；apkg 只带本包笔记引用的图 |
 | F19 | 图片自适应样式 | templates/style.css | `.ag-back img` 宽度自适应、暖黄边框、`.nightMode` 边框色 |
 | F20 | 多卡片源配置与校验（v4.4） | config.py `Config.load` / `_build_source` / `_validate` | `sources` List；省略字段按 `name` 派生；8 类标识唯一性 fail-fast；兼容旧版扁平配置 |
 | F21 | 科目命名空间隔离（v4.4） | config.py `ChapterMeta` + renderer / builder / snapshot / cli | `scope` 统一作用于 guid、第一字段、快照键、输出子目录；高项空 scope 完全向后兼容 |
 | F22 | 逐源编排与 `--source`（v4.4） | cli.py / builder.py `build_summary` | 禁用/缺失目录只警告跳过；`--source` 过滤；汇总列出各卡片源状态；单章报告与删除清单按 scope 分目录 |
 | F23 | 生成包清单（v4.6 / D11，v4.8 改写） | cli.py `write_package_list` | 写本次生成的 apkg 相对路径供人工核对；**v4.8 起 bat 不再读取清单自动打开 apkg**，仅保留生成逻辑 |
-| F24 | 交互式快照确认（v4.7 / D12，v4.8 移除） | cli.py `pending_updated` + docs/confirm_notice.txt | 原 `set /p` 交互确认已删除；`--confirm` 改由用户手动执行，时机由用户掌握 |
+| F24 | 快照自动确认 | cli.py `confirmed_keys` | 落盘后自动提交本次处理章节的 pending；`--confirm` 保留为手动兜底入口 |
 
 ## 6. 数据模型与 Anki 映射
 
@@ -231,21 +230,21 @@ stateDiagram-v2
     state "空快照（首次运行）" as S0
     state "snapshot.pending.json" as P0
     state "snapshot.json 已确认" as S1
-    state "全量包 --full" as F0
+    state "全量包（默认）" as F0
     [*] --> S0
     S0 --> P0 : 生成 apkg（写 notes + 源文件指纹）
     P0 --> P0 : 再次生成 / 其他章节生成（逐章累加）
-    P0 --> S1 : --confirm（人工导入 + 删除完成后）
+    P0 --> S1 : 自动确认（落盘后）；--confirm 手动兜底
     S1 --> P0 : MD 更新后再次生成（基于已确认快照做差分）
     S1 --> S1 : MD 未更新，直接跳过
     S1 --> F0 : 快照丢失 / 换设备
 ```
 
-7.1 `gate_sources()` 合并「已确认 + 待确认」的源文件指纹，是 mtime 判定的依据；`--confirm` 时按章节把 pending 的 notes 与对应 `sources` 记录一起搬到 `snapshot.json`，并弹出该章 pending（多章时保留其余章）。
+7.1 `gate_sources()` 合并「已确认 + 待确认」的源文件指纹，是 mtime 判定的依据；confirm（落盘后自动执行，或手动 `--confirm`）时按章节把 pending 的 notes 与对应 `sources` 记录一起搬到 `snapshot.json`，并弹出该章 pending（多章时保留其余章）。
 
 7.2 快照只表示「上次已确认导入的状态」，**不是 Anki 的真实状态**。手工删卡、换电脑、重装、跳过某次导入都会造成漂移，所以删除清单只作候选，必须人工核对。
 
-7.3 当前项目状态：`.state/` 下有 `snapshot.json`（已确认快照）与 `snapshot.pending.json`（待确认快照）。`snapshot.bak.json` 已于 2026-12-20 删除，下次 `--confirm` 会自动重建。**v4.8 起导入改由用户在 Anki 手动分批进行，`--confirm` 仍须在人工导入并核对删除清单后由用户手动执行**（bat 不再代劳）。v4.4 无需迁移：高项 `scope` 为空，快照键名与 v4.3 完全一致；新增科目启用后会以 `新科目::第六章` 之类键并列写入同一份快照，`--confirm` 一次提交全部待确认章节。
+7.3 当前项目状态：`.state/` 下有 `snapshot.json`（已确认快照）与 `snapshot.pending.json`（待确认快照）；`snapshot.bak.json` 由 confirm 前自动备份产生。**导入由用户在 Anki 手动分批进行；快照在生成落盘后自动提交**（删除清单文件先于 confirm 落盘，仍可供核对删旧卡）。`--confirm` 保留为手动兜底入口。多源时以 `新科目::第六章` 之类键并列写入同一份快照。
 
 ## 8. 命令行与日常操作
 
@@ -257,10 +256,10 @@ stateDiagram-v2
 | `--source` | **v4.4**：只处理指定卡片源（`sources` 节点的 name，支持子串），也可限定 `--confirm` 范围 |
 | `--all` | 处理全部章节（本就是默认行为，显式写出便于阅读） |
 | `--dry-run` | 只出报告，不写 apkg、不写 pending；**同样遵守 mtime 判定** |
-| `--full` | 全量包（本章全部考点），并忽略 mtime 判定；用于首次导入、换设备、快照丢失、模板结构重建，**以及只改模板/CSS 时强制出包**（见 12.3） |
-| `--incremental` | 增量包（默认），只含 `added + changed` |
+| `--full` | 忽略 mtime 判定，强制重算所有章节（包默认即全量）；用于只改模板/CSS、首次导入、换设备、快照丢失 |
+| `--incremental` | 增量包，只含 `added + changed`（默认全量） |
 | `--force` | 忽略 mtime 判定强制重算；**改了模板/渲染代码但 MD 没变时必须加** |
-| `--confirm` | 导入 + 人工删除完成后提交 pending 到已确认快照 |
+| `--confirm` | 手动提交 pending 到已确认快照（兜底入口；正常已在生成后自动提交） |
 | `--out` | 覆盖输出目录 |
 
 8.2 **常用命令**
@@ -269,18 +268,19 @@ stateDiagram-v2
 uv sync                                   # 首次/换机：建虚拟环境、装依赖
 uv run python build.py --dry-run          # 试运行，看报告（pytest 回归暂不可用：tests/ 已删）
 uv run python build.py --dry-run --source 新科目   # 只检查新科目这个卡片源
-uv run python build.py                    # 日常：跳过未更新章节，只为更新章节出包
+uv run python build.py                    # 日常：跳过未更新章节，为更新章节出全量包并自动确认快照
+uv run python build.py --incremental      # 只含新增 + 内容变更的增量包
 uv run python build.py --force            # 渲染逻辑/代码变更后强制重算（MD mtime 未变）
-uv run python build.py --full            # 只改 templates/*.html 或 style.css 后强制出包
+uv run python build.py --full            # 只改 templates/*.html 或 style.css 后强制重算出包
 uv run python build.py --full --chapter 第六章   # 首次导入 / 重建某章
-uv run python build.py --confirm          # 导入并核对删除清单后提交快照
+uv run python build.py --confirm          # 手动兜底提交快照（正常已自动确认）
 ```
 
-8.3 **人工 SOP（v4.8 起）**：`双击 run_daily.bat（生成 apkg + 打开报告，此时不弹 Anki）` → `到 output/ 目录手动逐个导入 apkg（分批，避免多章同时导入报错），在 Anki 导入对话框点「导入」并保持默认选项` → `按 report_all.txt / delete_list_NN.txt 的搜索式核对并删除旧卡` → `手动执行 uv run python build.py --confirm` → `同步 AnkiWeb`。
+8.3 **人工 SOP**：`双击 run_daily.bat（生成 apkg + 自动确认快照 + 打开报告，此时不弹 Anki）` → `到 output/ 目录手动逐个导入 apkg（分批，避免多章同时导入报错），在 Anki 导入对话框点「导入」并保持默认选项` → `按 report_all.txt / delete_list_NN.txt 的搜索式核对并删除旧卡` → `同步 AnkiWeb`。
 
 > v4.8 关键变化：bat 不再自动打开 apkg，也不再弹交互确认。多章同时更新时，**由用户控制逐个导入的节奏**，从根本上规避 Anki 同时收到多个导入请求而报错的问题。
 
-8.4 **Windows 一键入口 `run_daily.bat`**（日常推荐，v4.8 精简版）：双击等价于在项目根目录执行 `uv run python build.py`，随后**只打开 `output\report_all.txt`**，不再打开 apkg、不再弹任何交互确认，最后 **2 秒后自动关闭窗口**（`ping -n 3 127.0.0.1` 纯延时，不依赖标准输入；结束时按启动方式选 `EXIT` 或 `EXIT /B` 关闭窗口；`ANKI_AUTO=1` 立即退出）。用户动作：到 `output/` 手动逐个导入本次生成的 apkg + 按删除清单删旧卡 → 另开终端手动执行 `uv run python build.py --confirm`。
+8.4 **Windows 一键入口 `run_daily.bat`**（日常推荐）：双击等价于在项目根目录执行 `uv run python build.py`，随后**只打开 `output\report_all.txt`**，不打开 apkg、不弹任何交互确认，最后 **2 秒后自动关闭窗口**（`ping -n 3 127.0.0.1` 纯延时，不依赖标准输入；结束时按启动方式选 `EXIT` 或 `EXIT /B` 关闭窗口；`ANKI_AUTO=1` 立即退出）。用户动作：到 `output/` 手动逐个导入本次生成的 apkg + 按删除清单删旧卡（快照已在生成后自动确认，无需再手动 `--confirm`）。
     - **v4.8 移除的步骤**（原 F23/F24）：① 遍历 `generated_packages.txt` 用 `start ""` 一次性打开本批次全部 apkg（导致多章更新时 Anki 同时收到多个导入请求而报错）；② `set /p` 交互式询问是否 `--confirm`。二者均已删除，流程到 genanki 打包 + 打开报告即结束。
     - 用法：`run_daily.bat`（日常）、`run_daily.bat --dry-run`（试运行）、`run_daily.bat --full`（只改模板/CSS 后强制出包）、`run_daily.bat --chapter 第六章`（单章）、`run_daily.bat --source 新科目`（单科目）；参数原样透传给 `build.py`。
     - v4.4：删除清单改为 `dir /s /b` 递归搜索，能同时列出高项（根目录）与新增科目（`output\<scope>\` 子目录）的清单；文案与错误提示改为多卡片源措辞。
@@ -288,20 +288,20 @@ uv run python build.py --confirm          # 导入并核对删除清单后提交
     - 脚本运行前仍会 `del` 掉上次的 `generated_packages.txt`（该文件由 `cli` 继续写出、供人工核对本次产物，但 bat 不再读取它来打开 apkg）。
     - 开关：`ANKI_AUTO=1` 跳过打开报告并立即退出（计划任务）。原 `ANKI_NO_OPEN` / `ANKI_NO_CONFIRM` 开关因对应步骤删除而移除。
     - 退出码透传给调用方：`0` 正常、`2` 有文档失败（报告含错误明细，仍会打开）、其他为环境错误（会提示打开的可能是上一次的报告）。存在 `delete_list_*.txt` 时，控制台额外列出文件名提醒人工删除。
-    - 边界：脚本只负责生成与展示报告，**不会自动打开/导入 Anki、不会自动执行 `--confirm`**；`--confirm` 完全由用户手动掌握时机。
+    - 边界：脚本只负责生成与展示报告，**不会自动打开/导入 Anki**；快照在生成落盘后自动确认，`--confirm` 保留为手动兜底。
 
 ## 9. 输出产物
 
 | 产物 | 生成条件 | 内容 |
 |---|---|---|
-| `output/NN_章名.apkg` / `output/<scope>/NN_章名.apkg` | 有新增或内容变更（或 `--full`） | 一章一包，含该章笔记、笔记类型、模板，以及本包笔记引用到的图片 media；空 scope 的源（高项）在根目录，其余在子目录 |
-| `report_NN.txt` / `delete_list_NN.txt` | 至少一个文档处理成功 / 该章存在删除项 | 随包落在同一目录；单章报告含**卡片源、命名空间、牌组**、考点数、加粗数、D10 表头行排除、图片数、warnings、四类差分、删除清单、包内笔记与图片数、操作顺序 |
+| `output/NN_章名.apkg` / `output/<scope>/NN_章名.apkg` | 章节有更新（默认全量含全部考点；`--incremental` 时含有新增或内容变更） | 一章一包，含该章笔记、笔记类型、模板，以及本包笔记引用到的图片 media；空 scope 的源（高项）在根目录，其余在子目录 |
+| `delete_list_NN.txt` | 该章存在删除项 | 随包落在同一目录；含删除清单（附 Anki 搜索式），供导入后核对删旧卡 |
 | `output/report_all.txt` | 同上 | **全部卡片源**的汇总：卡片源状态小节、逐文档状态、删除清单汇总、错误明细 |
 | `output/generated_packages.txt` | 同上 | 本次新生成的 apkg 相对路径（含 scope 子目录），带 `# generated_at` / `# count` / `# pending_updated` 注释；**v4.8 起仅供人工核对，bat 不再读取它打开 apkg 或询问确认** |
 | ~~`output/card_preview.html`~~ | 已于 2026-12-20 删除 | 原为手工生成的正反面预览页，非 CLI 产物 |
 | ~~`output/preview_media/`~~ | 已于 2026-12-20 删除 | 原为预览页图片副本，不参与打包 |
 
-> 注意：**跳过的章节不会删除 `output/` 里的旧 apkg**，`report_all.txt` 会提示「请勿重复导入旧包」；若上次删除清单仍存在也会提示先核对再 confirm。
+> 注意：**跳过的章节不会删除 `output/` 里的旧 apkg**，`report_all.txt` 会提示「请勿重复导入旧包」；若上次删除清单仍存在也会提示先核对并删除旧卡。
 
 ## 10. 配置项说明（`config.yaml`，v4.4 多卡片源 / v4.5 表头行白名单）
 
@@ -354,9 +354,9 @@ uv run python build.py --confirm          # 导入并核对删除清单后提交
 
 12.2 **快照会漂移**：脚本不读 Anki 状态，删除清单只是候选。手工删卡、换设备、跳过导入都会让推算失真；报告已附搜索式，务必人工核对。
 
-12.3 **改动后如何出包，分两类**（v4.3 精确化）：
-    - **渲染逻辑**（`renderer.py` / `parser.py` / 白名单 / 图片内容）会改变字段 HTML 与 `content_hash` → 用 `--force` 绕过 mtime 判定，增量包即含变更笔记。
-    - **模板 / 样式**（`templates/*.html` / `style.css`）只改 model 的 `qfmt` / `afmt` / `css`，**字段 HTML 与 hash 不变**：`--force` 会得到「无新增/变更、未生成 apkg」。必须用 `--full` 强制出全量包。当前 `snapshot.json` 不存在 → `diff.snapshot_missing` 为真 → `full` 恒真，因此此刻 `--force` 也能出包；**一旦 `--confirm` 过，只有 `--full` 可靠**。
+12.3 **改动后如何出包，分两类**：
+    - **渲染逻辑**（`renderer.py` / `parser.py` / 白名单 / 图片内容）会改变字段 HTML 与 `content_hash` → 用 `--force` 绕过 mtime 判定，默认全量包即含全部考点。
+    - **模板 / 样式**（`templates/*.html` / `style.css`）只改 model 的 `qfmt` / `afmt` / `css`，**字段 HTML 与 hash 不变** → MD 的 mtime 未变时章节会被 mtime 判定跳过，须用 `--force` 或 `--full` 强制重算；包默认即全量，重算后直接出全量包。
     另外，MD 的 mtime 不会因代码改动而变化，直接跑 `build.py` 一律会被判「未更新」而跳过；任何改动都需**重新导入新包**才作用到 Anki 已有卡片。模板 HTML/CSS 变化不属于字段结构变更，不需重建笔记类型。
 
 12.4 **不要改结构**：`model_id`、`id_salt`、字段名/数量/顺序一旦改动，Anki 会新建重名笔记类型并切断更新链；确需改结构，须走一次 `--full` 并接受重建代价。样式（CSS/HTML 内容）可改。
@@ -373,7 +373,7 @@ uv run python build.py --confirm          # 导入并核对删除清单后提交
 
 12.10 **图片相关限制（v4.2）**：media 名含内容 hash，图片内容一变文件名就变，Anki 不会覆盖同名旧媒体、会正确显示新图，但旧文件会留在 `collection.media`，需定期用 Tools > Check Media 清理；含图 apkg 体积明显增大；宽幅示意图在手机端会缩小且 Anki 无内置点击放大；正面不含图，因此「如下图所示」类句子在正面失去指代对象（D8 已确认的取舍）。外链与 `data:` 图片不打包，缺失的本地图片只输出 warning 并保留原引用（导入后可能破图）。
 
-12.11 **换图会触发更新**：图片内容指纹进入 `反面内容` 的 `<img src>`，因此 `content_hash` 随图片变化；即使 MD 的考点标题与文字都没改，只要图片换了，该考点就会被判为「内容变更」并进入增量包。
+12.11 **换图会触发更新**：图片内容指纹进入 `反面内容` 的 `<img src>`，因此 `content_hash` 随图片变化；即使 MD 的考点标题与文字都没改，只要图片换了，该考点就会被判为「内容变更」。
 
 12.12 **模板文件不是运行时配置**：Anki 读取的是 apkg 内 model 的 `qfmt` / `afmt` / `css`。改 `templates/` 只影响**下一次打包**，已生成的 apkg 与已导入的笔记类型都不会自动变化；这一点与「MD 是唯一数据源」不同，容易造成「文件改了却看不到效果」的错觉。v4.5 的 `--force` 重建已把新模板写入 apkg，见 11.6。
 
@@ -388,8 +388,8 @@ uv run python build.py --confirm          # 导入并核对删除清单后提交
 
 12.16 **导入完全交给用户（v4.8）**：bat 不再「打开」也不「导入」apkg，流程到 genanki 打包即结束。用户到 `output/` 手动逐个导入，Anki 23.10+ 的导入选项（无条件更新 / 永不更新 / 合并、是否导入学习进度）由人在对话框里确认。这从根本上规避了 v4.6 方案 C「一次生成多个 apkg 时 Anki 逐个弹对话框、批量导入报错」的问题——导入节奏由用户控制。全程不安装插件、不读写 Anki 数据库、不使用 GUI 自动化。
 
-12.17 **快照确认时机与 cmd 中文坑（v4.7，v4.8 调整）**：
-    - **绝不自动生成后提升快照**：`confirm()` 会把该章从 pending 移除，尚未处理的删除清单会永久丢失；且 bat 跑完时用户还没点「导入」，快照会领先于 Anki 实际状态。v4.7 用 bat 交互确认把时机交还用户；**v4.8 删除交互确认后，`--confirm` 完全由用户手动执行**，语义与 v3 两阶段提交一致。
+12.17 **快照确认时机与 cmd 中文坑**：
+    - **快照在生成落盘后自动提升**：`confirm()` 把本次处理章节的 pending 提交进 `snapshot.json` 并弹出该章 pending。删除清单文件先于 confirm 落盘，仍可供核对删旧卡；但快照前移后**再次生成不会重复报同一批删除项**，旧卡务必当次删除。`--confirm` 保留为手动兜底入口。
     - **状态更新（2026-11-08 18:40）**：用户已执行 `--confirm`，`.state/snapshot.json` 已生成（含新标题、不含旧标题），基线建立完成；此后改名/删除会正常进入删除清单。但本次改名产生的旧卡「各生命周期的特点」在本地已无记录，仍需在 Anki 手动删除一次。
     - **cmd 编码坑**：`chcp 65001` 下 cmd 连续解析多行中文 `echo` 会字节错位，把半行中文当命令执行。规避方式：长中文说明放入 `docs/confirm_notice.txt` 由 `type` 输出（v4.8 起 bat 已不再 `type` 该文件，仅保留作历史）；其余连续中文 `echo` 之间插入 ASCII 分隔行 `echo.`。bat 保持 UTF-8 无 BOM + CRLF。
     - **窗口卡在提示行的修复（2026-11-09）**：中文 `rem` 注释行同样会被拆成命令执行（表现为 `'读取' is not recognized`），故 bat 内**所有注释改为 ASCII 英文**，仅 `echo` 输出保留中文；`timeout` 依赖可用的标准输入，在快速编辑选中或输入句柄被占用的控制台会无限等待，已改用 `ping -n 3 127.0.0.1` 纯延时；`exit /b` 只退出脚本、不关闭宿主窗口，故独立窗口（启动命令串含 `/C` 开关）用 `exit %RC%`，在用户已有的终端内运行时用 `exit /b %RC%`。所有结束路径（正常、错误、自动模式）统一走 `:finish`。

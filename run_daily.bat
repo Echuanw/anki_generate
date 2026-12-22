@@ -11,7 +11,7 @@ rem  several chapters update together. The build stops right after packaging.
 rem  Card sources are configured in config.yaml under sources (one node per subject).
 rem  Scheduled tasks: ANKI_AUTO=1 skips opening the report and exits immediately.
 rem  The window closes automatically 2 seconds after the run ends.
-rem  Snapshot confirm stays manual: uv run python build.py --confirm
+rem  Snapshot confirm is automatic after generation; --confirm stays as a manual fallback.
 rem ===================================================================
 setlocal
 cd /d "%~dp0"
@@ -83,7 +83,7 @@ echo        分批手动导入可避免多章同时更新时 Anki 弹出多个�
 
 :finish
 echo.
-echo 手动确认命令（导入并核对删除清单后）: uv run python build.py --confirm
+echo 快照已在生成后自动确认；导入 apkg 后请按删除清单核对删旧卡，再同步 AnkiWeb。
 call :maybe_pause
 rem  A double-clicked .bat runs under CMD /C; only EXIT (without /B) closes that window.
 rem  Inside an existing terminal use EXIT /B to avoid closing the user's own terminal.
