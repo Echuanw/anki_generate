@@ -1,6 +1,7 @@
 # anki_generate 项目架构与功能说明
 
-> 记录日期：2026-11-08　|　最后修订：2026-12-20　|　对应实现：**v4.8（移除自动打开 apkg / 导入交互；精简开发测试文件）**（需求规格见 `docs/高项考点卡片-需求规格.md`）
+> 记录日期：2026-11-08　|　最后修订：2026-12-24　|　对应实现：**v4.8（移除自动打开 apkg / 导入交互；精简开发测试文件）**（需求规格见 `docs/高项考点卡片-需求规格.md`）
+> **模板修订（2026-12-24）**：`templates/front.html` / `back.html` 的 `.ag-head` 中章节 span（`{{考点所属章节}}`）已注释、不再显示；字段与渲染逻辑不变。见 6.1 / 11.7。
 > 项目目录：`D:\Code\Workspace\anki_generate`　|　运行环境：Python 3.13.14 + uv 0.13.1
 >
 > 本文档描述**代码实际怎么组织、每个模块做什么、数据怎么流动**，供日后维护与接手使用；
@@ -43,17 +44,20 @@ anki_generate/
 │   ├── source.py                   # 源文件指纹与「最近更新时间」判定
 │   ├── parser.py                   # MD → Chapter/Point/Slot；D3 唯一性 fail-fast
 │   ├── renderer.py                 # MD → HTML；D10 表头行排除；图片 media 改写 + 正面去图；正反面字段与内容指纹
+│   ├── mermaid.py                  # mermaid 代码块 → SVG：headless Edge/Chrome + 内置 templates/mermaid.min.js；缓存 .cache/mermaid/（F25）
 │   ├── snapshot.py                 # 快照 v2：两阶段提交、pending 合并、v1 迁移；键带 scope 命名空间
 │   ├── builder.py                  # 差分、单章报告、运行汇总（含卡片源状态）、genanki 打包（含 media_files）
 │   └── cli.py                      # 参数解析、逐源逐文档编排、--source 过滤、错误隔离、退出码
 ├── templates/
 │   ├── front.html                  # 正面模板（qfmt）
 │   ├── back.html                   # 背面模板（afmt）；v4.3 起含 ag-head 标题栏
-│   └── style.css                   # 暖黄配色、空位/答案/表格/反面图片/夜间模式
+│   ├── style.css                   # 暖黄配色、空位/答案/表格/反面图片/夜间模式
+│   └── mermaid.min.js              # 内置 mermaid 11（构建期渲染 mermaid 用；不打包进 apkg）
 ├── .state/
 │   ├── snapshot.json               # 已确认快照（生成后自动确认提交；--confirm 兜底）
 │   └── snapshot.pending.json       # 待确认快照
 │   （snapshot.bak.json 已于 2026-12-20 删除；下次 --confirm 会自动重建）
+├── .cache/mermaid/                 # mermaid SVG 渲染缓存（键 = mermaid.min.js 指纹 + 源码哈希；可再生，不入库）
 ├── output/
 │   ├── 06_项目管理概论.apkg        # 空 scope 的源（高项）落在根目录；一章一包，含本包图片 media
 │   ├── <scope>/                    # 新增科目的独立子目录（如 新科目/06_*.apkg）
@@ -183,7 +187,7 @@ flowchart TD
 | F7 | MD → HTML 渲染 | renderer.py | `markdown-it-py`（html + table）+ BeautifulSoup；表格包 `.ag-table` 支持横向滚动 |
 | F8 | D10 表格首行排除 | renderer.py `render_point` | 只把**表格第一行**（`find_all("tr")[0]`）内 `<th>` / `<td>` 的 slot 标记 `data-skip`；数据行**含第一列在内**全部挖空；`first_row_whitelist` 可按「章节+考点+单元格」放行表头 |
 | F9 | 正反面生成（D1/D7） | renderer.py | 一考点一卡；正面 `<span class="blank"></span>`（固定 6em，无编号）、反面 `<span class="ans">` 只放答案原文（无编号）；skip 片段两面都保留原文加粗 |
-| F10 | 黄色卡片模板 | templates/ | 正反面均有 `.ag-head` 标题胶囊 + 章节（v4.3 恢复背面）；背面内容区**只显答案**，不含 `{{FrontSide}}`、不重复题干；暖黄 + `.nightMode` |
+| F10 | 黄色卡片模板 | templates/ | 正反面均有 `.ag-head` 标题胶囊（v4.3 恢复背面；2026-12-24 起章节 span 被注释、不再显示，见 6.1）；背面内容区**只显答案**，不含 `{{FrontSide}}`、不重复题干；暖黄 + `.nightMode` |
 | F11 | 两阶段快照 | snapshot.py | `pending`（逐章累加）→ 落盘后自动确认提交（`--confirm` 兜底）；confirm 前自动备份 `.bak.json`；v1 快照读入时内存迁移到 v2 |
 | F12 | 四类差分与删除清单 | builder.py | 报告含 Anki 搜索式 `tag:… "考点标题:…"`；删除清单为**候选**，需人工核对 |
 | F13 | 单章报告与运行汇总 | builder.py `build_report` / `build_summary` | 逐文档状态、表头行排除清单、解析 warnings、删除汇总、错误明细、操作顺序 |
@@ -198,6 +202,7 @@ flowchart TD
 | F22 | 逐源编排与 `--source`（v4.4） | cli.py / builder.py `build_summary` | 禁用/缺失目录只警告跳过；`--source` 过滤；汇总列出各卡片源状态；单章报告与删除清单按 scope 分目录 |
 | F23 | 生成包清单（v4.6 / D11，v4.8 改写） | cli.py `write_package_list` | 写本次生成的 apkg 相对路径供人工核对；**v4.8 起 bat 不再读取清单自动打开 apkg**，仅保留生成逻辑 |
 | F24 | 快照自动确认 | cli.py `confirmed_keys` | 落盘后自动提交本次处理章节的 pending；`--confirm` 保留为手动兜底入口 |
+| F25 | mermaid 图渲染（v4.9） | mermaid.py `process_mermaid` + renderer.py 挂接 | 构建期用 headless Edge/Chrome + 内置 `templates/mermaid.min.js` 把 ```mermaid 代码块渲染成 **SVG**（id 去时间戳、`<br>`→`<br/>`、width 百分比→固定像素）；按「mermaid.min.js 指纹 + 源码哈希」缓存到 `.cache/mermaid/`；替换为 `![mermaid](绝对路径)` 走现有图片管线（正面去图 D8、media 打包、content_hash 含 SVG 指纹）；失败保留代码块并 warning；**无 Node 依赖** |
 
 ## 6. 数据模型与 Anki 映射
 
@@ -208,7 +213,7 @@ flowchart TD
 | `考点标题`（第一字段） | `第六章::项目基本定义` | 显示主键为纯标题，内部加章节前缀避免跨章重名；Anki 按首字段判重 |
 | `正面内容` | 挖空后的 HTML | 加粗片段 → `.blank`；**仅表格第一行（表头行）** → 保留加粗原文；数据行首列同样挖空；**不含任何 `<img>`** |
 | `反面内容` | 填充后的全文 HTML | 答案 → `.ans` 高亮；被排除片段不高亮；**图片以 basename 形式的 `<img>` 保留** |
-| `考点所属章节` | H1 标题（如 `第六章 项目管理概论`） | 用于正反面 `.ag-head` 标题栏右侧显示（v4.3 起两面都显示） |
+| `考点所属章节` | H1 标题（如 `第六章 项目管理概论`） | 字段仍保留并参与 `content_hash`；2026-12-24 起正反面模板 `.ag-head` 中的章节 span 已注释、不再显示（用户自行修改，见 11.7） |
 
 6.2 **主键三件套**：
     - 逻辑主键：`考点标题`（用户视角）。
@@ -347,6 +352,8 @@ uv run python build.py --confirm          # 手动兜底提交快照（正常已
 11.5 **图片实测（历史记录）**：当时 `output/06_项目管理概论.apkg` 约 1.49 MB，含 36 条笔记与 6 个 media 条目；正面 `<img>` 数为 0，反面 6 个 `<img src>` 全为 basename，字段引用集合与 `media` 清单值集合完全相等；逐条比对包内图片字节与 `assets/note_image/` 源图全部一致。`card_preview.html` 已于 2026-12-20 删除，此项预览验证不再保留。
 
 11.6 **v4.5 重建后的模板与表格状态（2026-11-08 11:16，历史记录）**：`templates/back.html` 的 `.ag-head`（`{{考点标题}}` + `{{考点所属章节}}`）已随 `--force` 重建进入 apkg 的 `afmt`。实测包内 `afmt` 含 `ag-head`、不含 `{{FrontSide}}`，36 条笔记，当时为 530 个 `.blank`、530 个 `.ans`，正面 `<img>` 为 0，guid 与 v4.3 一致。**此前 v4.3 的「磁盘模板已改、包内仍是旧模板」不一致状态已消除。**（`card_preview.html` 已于 2026-12-20 删除；此后 MD 又多次更新，v4.7 实测为 38 个考点 / 631 个空位 / 631 个答案，见 11.2。）
+11.7 **模板章节 span 注释（2026-12-24，用户自行修改模板）**：`templates/front.html` 与 `back.html` 第 4 行的 `<span class="ag-chapter">{{考点所属章节}}</span>` 已改为 HTML 注释，正反面均**不再显示章节名**；`.ag-head` 与 `{{考点标题}}` 胶囊保留，`style.css` 的 `.ag-chapter` 规则保留未删。字段结构与 `content_hash` 不变（属 12.3 模板类改动），须 `--force` / `--full` 出包并重新导入后才作用到 Anki。
+11.8 **mermaid 图渲染实测（2026-12-24，v4.9 / F25）**：第 08 章「实施整体变更控制过程的理解」考点的 ```mermaid flowchart 在构建期经 headless Edge + 内置 `templates/mermaid.min.js` 渲染为 SVG（viewBox 1997×606；规范化：id 去时间戳为 `mermaid-diagram`、`<br>`→`<br/>`、width 百分比→固定像素）。**两次渲染逐字一致**（hash `34b5b53c…`），通过严格 XML 校验（可被 `<img>` 加载）。`--force --chapter 08` 出包后 apkg media 含 `4ca7b3b61917a7ca_34b5b53c.svg`；该考点笔记**正面 `<img>` 0 张、反面 2 张**（截图 PNG + mermaid SVG），无 ```mermaid 代码块残留。**无 Node 依赖**；`mermaid.min.js`（3.57MB，mermaid 11）内置于 `templates/` 并纳入 git；渲染缓存 `.cache/` 已加入 `.gitignore`。失败回退：缺浏览器 / 缺 mermaid.min.js / 渲染无 SVG 时保留代码块并输出 warning，卡片仍生成。
 
 ## 12. 已知限制与维护注意事项
 

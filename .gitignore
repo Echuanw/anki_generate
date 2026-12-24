@@ -2,6 +2,9 @@
 # 注意：换机或重新 clone 后首次运行需加 --full 才能重新出包（snapshot 认为已导入时不会自动生成）
 output/
 
+# mermaid 渲染缓存（.cache/mermaid/*.svg），由构建期 headless 浏览器按需重建
+.cache/
+
 # 虚拟环境与 Python 缓存
 .venv/
 __pycache__/

@@ -11,6 +11,7 @@ from bs4 import BeautifulSoup
 from markdown_it import MarkdownIt
 
 from .config import Config
+from .mermaid import process_mermaid
 from .parser import Chapter, Point
 
 MD = MarkdownIt("commonmark", {"html": True}).enable("table")
@@ -113,7 +114,9 @@ def _remove_front_images(soup: BeautifulSoup) -> None:
 
 
 def render_point(point: Point, chapter: Chapter, cfg: Config) -> RenderedPoint:
-    soup = BeautifulSoup(MD.render(point.marked_md), "html.parser")
+    # mermaid 代码块 -> 渲染成 SVG 图片引用（走现有图片管线：正面去图、media 打包、content_hash）
+    marked_md, mermaid_warnings = process_mermaid(point.marked_md, cfg)
+    soup = BeautifulSoup(MD.render(marked_md), "html.parser")
 
     skipped: list[tuple[int, str, str]] = []
     for table in soup.find_all("table"):
@@ -178,7 +181,7 @@ def render_point(point: Point, chapter: Chapter, cfg: Config) -> RenderedPoint:
         "\x1f".join([first_field, front_html, back_html, chapter_field]).encode("utf-8")
     ).hexdigest()
 
-    warnings = [f"{point.title}: {w}" for w in point.warnings + image_warnings]
+    warnings = [f"{point.title}: {w}" for w in point.warnings + image_warnings + mermaid_warnings]
     return RenderedPoint(
         title=point.title,
         first_field=first_field,
