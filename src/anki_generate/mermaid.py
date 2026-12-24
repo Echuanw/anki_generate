@@ -3,14 +3,17 @@
 设计要点（与现有图片管线 D8 对齐）：
 - 构建期用 headless Edge/Chrome + 本地 ``templates/mermaid.min.js`` 把 mermaid 源码
   渲染成 **SVG**（矢量、体积小、无需 Node）。不依赖 Anki 客户端渲染（复习时离线可用）。
-- 渲染结果按「mermaid.min.js 指纹 + 源码」哈希缓存到 ``.cache/mermaid/``，
-  同一图重复构建不重复渲染；图或渲染器变更会自动重渲染。
+- 渲染结果按「mermaid.min.js 指纹 + 源码」哈希缓存到 ``.state/mermaid_cache/``
+  （纳入 git，随仓库多机同步；命中即免渲染）。文件名带 Anki 包名前缀
+  ``{前缀}_{key}.svg``：同一图在不同章节各存一份；同章节内重复的相同图共享同一文件。
 - SVG 规范化：id 去时间戳（保证 content_hash 稳定）、HTML 空元素自闭合
   （``<br>`` -> ``<br/>``，否则 ``<img>`` 按 XML 加载失败）、width 百分比改固定像素。
 - 替换为 ``![mermaid](绝对路径)`` 后，走现有 ``_rewrite_images`` / ``_remove_front_images``：
   正面去图（D8）、media 打包、content_hash 含 SVG 字节指纹。
 - 任一步失败（缺浏览器 / 缺 mermaid.min.js / 渲染无 SVG）则**保留原代码块**并给 warning，
   不静默丢弃，卡片仍可生成（只是显示源码而非图）。
+- 本次使用的缓存文件名随 ``RenderedPoint.mermaid_caches`` 写入快照章节节点
+  （与 notes 同级），供构建后按章清理孤儿缓存（cli.py 阶段 2）。
 """
 
 from __future__ import annotations
@@ -118,23 +121,29 @@ def _render_svg(source: str, browser: str, mermaid_js: Path, timeout: int = 90) 
     return _normalize_svg(m.group(0))
 
 
-def process_mermaid(marked_md: str, cfg: Config) -> tuple[str, list[str]]:
+def process_mermaid(
+    marked_md: str, cfg: Config, cache_prefix: str
+) -> tuple[str, list[str], list[str]]:
     """把 marked_md 中的 ```mermaid 代码块替换为渲染后的 SVG 图片引用。
 
-    返回 (新 markdown, warnings)。无 mermaid 块时原样返回（快速路径）。
+    返回 (新 markdown, warnings, 本次使用的缓存文件名列表)。无 mermaid 块时
+    原样返回（快速路径）。缓存文件为 ``.state/mermaid_cache/{cache_prefix}_{key}.svg``：
+    cache_prefix 为 Anki 包名前缀（多源时含科目前缀），同一图在不同章节各存一份；
+    同章节内重复的相同图共享同一文件。文件名列表供快照记账与按章孤儿清理。
     """
     if "```mermaid" not in marked_md:
-        return marked_md, []
+        return marked_md, [], []
 
     warnings: list[str] = []
+    used_names: list[str] = []
     mermaid_js = cfg.templates_dir / "mermaid.min.js"
     if not mermaid_js.is_file():
-        return marked_md, [f"未找到 {mermaid_js}，mermaid 保留为代码块"]
+        return marked_md, [f"未找到 {mermaid_js}，mermaid 保留为代码块"], []
     browser = find_browser()
     if not browser:
-        return marked_md, ["未找到 Edge/Chrome 浏览器，mermaid 保留为代码块"]
+        return marked_md, ["未找到 Edge/Chrome 浏览器，mermaid 保留为代码块"], []
 
-    cache_dir = cfg.root / ".cache" / "mermaid"
+    cache_dir = cfg.state_dir / "mermaid_cache"
     cache_dir.mkdir(parents=True, exist_ok=True)
     # mermaid.min.js 指纹进缓存键：渲染器升级后自动重渲染
     js_digest = hashlib.sha256(mermaid_js.read_bytes()).hexdigest()[:8]
@@ -142,13 +151,16 @@ def process_mermaid(marked_md: str, cfg: Config) -> tuple[str, list[str]]:
     def _repl(m: re.Match[str]) -> str:
         source = m.group(1)
         key = hashlib.sha256(f"{js_digest}\x1f{source}".encode("utf-8")).hexdigest()[:16]
-        cache_file = cache_dir / f"{key}.svg"
+        name = f"{cache_prefix}_{key}.svg"
+        cache_file = cache_dir / name
         if not cache_file.is_file():
             svg = _render_svg(source, browser, mermaid_js)
             if svg is None:
                 warnings.append("mermaid 渲染失败（未产出 SVG），保留代码块")
                 return m.group(0)
             cache_file.write_text(svg, encoding="utf-8")
+        # 命中或新渲染都记入使用清单（渲染失败不计）
+        used_names.append(name)
         return f"![mermaid]({cache_file.as_posix()})"
 
-    return _FENCE_RE.sub(_repl, marked_md), warnings
+    return _FENCE_RE.sub(_repl, marked_md), warnings, used_names

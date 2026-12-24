@@ -92,7 +92,7 @@ def build_report(
     lines = [
         f"=== {meta.title} / 差分报告 ===",
         f"卡片源：{meta.subject}（命名空间：{meta.namespace}；牌组：{meta.deck}）",
-        f"模式：{mode}{'（试运行，未写 apkg / 未写 pending）' if dry_run else ''}",
+        f"模式：{mode}{'（试运行，未写 apkg / 未提交快照）' if dry_run else ''}",
         f"快照：{'缺失，已回退全量包' if diff.snapshot_missing else '已加载'}",
         f"源文件：{meta.source_path.name}",
     ]
@@ -138,7 +138,7 @@ def build_report(
             lines.append(f"    {expr}")
     lines += [
         "",
-        "操作顺序：导入 apkg -> 按上方搜索式核对并删除旧卡 -> 同步 AnkiWeb（快照已在生成后自动确认）",
+        "操作顺序：导入 apkg -> 按上方搜索式核对并删除旧卡 -> 同步 AnkiWeb（快照已在生成后直接提交）",
     ]
     report = "\n".join(lines) + "\n"
 
@@ -221,13 +221,13 @@ def build_summary(
             lines.append(f"[{r['file']}]")
             for row in r.get("error", "").splitlines():
                 lines.append(f"  {row}")
-        lines.append("  失败的文档未生成 apkg、未写 pending；其他文档不受影响。")
+        lines.append("  失败的文档未生成 apkg、未提交快照；其他文档不受影响。")
     else:
         lines.append("  （无）")
 
     lines += [
         "",
-        "操作顺序：导入本次生成的 apkg -> 按搜索式核对并删除旧卡 -> 同步 AnkiWeb（快照已在生成后自动确认）",
+        "操作顺序：导入本次生成的 apkg -> 按搜索式核对并删除旧卡 -> 同步 AnkiWeb（快照已在生成后直接提交）",
     ]
     return "\n".join(lines) + "\n"
 

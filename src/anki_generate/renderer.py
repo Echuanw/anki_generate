@@ -31,6 +31,8 @@ class RenderedPoint:
     skipped: list[tuple[int, str, str]] = field(default_factory=list)
     media: list[tuple[str, Path]] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    # 本考点使用的 mermaid 缓存文件名（.state/mermaid_cache/ 下，带包名前缀）
+    mermaid_caches: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -115,7 +117,12 @@ def _remove_front_images(soup: BeautifulSoup) -> None:
 
 def render_point(point: Point, chapter: Chapter, cfg: Config) -> RenderedPoint:
     # mermaid 代码块 -> 渲染成 SVG 图片引用（走现有图片管线：正面去图、media 打包、content_hash）
-    marked_md, mermaid_warnings = process_mermaid(point.marked_md, cfg)
+    # 缓存文件名带 Anki 包名前缀（out_rel 去扩展名、"/" 换 "_"；多源时自动含科目前缀防碰撞）：
+    # 同一图在不同章节各存一份，同章节内重复的相同图共享同一文件。
+    cache_prefix = chapter.meta.out_rel.removesuffix(".apkg").replace("/", "_")
+    marked_md, mermaid_warnings, mermaid_caches = process_mermaid(
+        point.marked_md, cfg, cache_prefix
+    )
     soup = BeautifulSoup(MD.render(marked_md), "html.parser")
 
     skipped: list[tuple[int, str, str]] = []
@@ -195,6 +202,7 @@ def render_point(point: Point, chapter: Chapter, cfg: Config) -> RenderedPoint:
         skipped=skipped,
         media=media,
         warnings=warnings,
+        mermaid_caches=mermaid_caches,
     )
 
 

@@ -9,57 +9,62 @@
 
 ## 1. 端到端业务流程总览
 
+**一句话理解这个工具**：每章考点笔记是一个 Markdown 文件，工具把每个文件转成 Anki 卡片包（`.apkg`），你手动导入 Anki 即可。笔记更新后重新运行，只会处理有变化的章节。
+
+整个流程回答三个问题：
+
+- **哪些章节需要重新生成？** → ② 内容指纹判定：拿当前文件与上次记录的"指纹"（大小 + 校验和）比对，没变就跳过。
+- **包里装什么、和上次比有什么变化？** → ③④⑤⑥：解析 → 渲染 → 与快照差分 → 打包。
+- **怎么记录"这次已经生成过了"？** → ⑦ 提交快照 + ⑨ 写报告。
+
 ```
-[MD 源文件]                                                     (D:\Notes\...\高项\01.客观题考点 - 第N章 *.md)
+[MD 源文件]   一章一个文件；目录与命名规则在 config.yaml 配置。
+              例：D:\Notes\...\高项\01.客观题考点 - 第六章 项目管理概论.md
      │
-     ▼  ① 配置加载与校验            config.py  Config.load / _validate / discover_sources / chapter_meta
-     │     · 读取 config.yaml 的 sources（一个节点 = 一个科目/卡片源）
-     │     · 8 类标识唯一性 fail-fast（model_id / id_salt / scope / 包名 / deck_id / tag / 首字段 / 命名空间）
-     │     · 按各源 source_glob 自动发现章节文档，从文件名派生 章号/章名/牌组/tag/包名/deck_id
+     ▼ ① 配置加载与发现 —— 「工具处理哪些文件？」
+     │    config.yaml 里一个科目（卡片源）一个节点：源目录、文件名模式、牌组/标签命名规则。
+     │    工具按模式扫描目录找到章节文件，并从文件名派生 章号/章名/牌组名 等。
+     │    model_id / id_salt / scope 等标识在科目之间不得重复，重复即报错，防止 Anki 卡片串线。
+     ▼ ② 内容指纹判定 —— 「这章改过没有？改过的才处理，没改的整体跳过。」
+     │    快照（snapshot.json.sources）里存着每个源文件的大小和 sha256 校验和（即文件"指纹"）。
+     │    处理每个文件前，工具重算当前指纹并与记录比对：
+     │      · 大小与校验和都相同 → 内容一个字没变 → 该章整体跳过（不解析/不渲染/不出包）
+     │      · 不同、或没有记录 → 重新处理
+     │    为什么用指纹而不比较修改时间：多机同步（git/网盘）后修改时间必变、内容常没变，
+     │    比指纹才不会白跑全量重算。
+     ▼ ③ 解析 —— 「把一章切分成一个个考点。」
+     │    只读「## 二、考点集锦」一节；每个整行 **考点 标题** 是一个考点，对应一张卡。
+     │    正文里的 **加粗片段** 被标记为挖空（复习时要填出的部分）。
+     │    同章标题重复视为错误：仅该文档失败（退出码 2），其余章节照常。
+     ▼ ④ 渲染 —— 「把每个考点变成卡片的正反面内容。」
+     │    一考点一卡：正面是挖掉空位的文字，反面是全文并高亮挖空处。
+     │    图片与 mermaid 图：```mermaid 代码块在构建期渲染成 SVG 图片
+     │    （用系统自带 Edge 浏览器 + 内置 templates/mermaid.min.js，无需安装 Node），
+     │    只放在反面；渲染结果缓存到 .state/mermaid_cache/，避免重复渲染。
+     │    每个考点同时算出 content_hash（四个字段的 sha256），供 ⑤ 判定变更。
+     ▼ ⑤ 快照差分 —— 「和上次比，哪些是新的 / 变了的 / 没了的？」
+     │    拿本章考点集合与 snapshot.json 中该章的记录比对：
+     │      · 标题新出现 → 新增；标题在但 content_hash 变了 → 内容变更
+     │      · 上次有、这次没了 → 应删除（输出候选删除清单，供人工核对）
+     │    一「删除」加一「新增」文字相近时，会提示可能是改名。
+     ▼ ⑥ 打包 —— 「把卡片写成 .apkg。」
+     │    默认全量打包本章全部考点（含未变更的）；--incremental 只装 新增 + 变更。
+     │    卡片使用固定 model_id 与稳定 guid：导入时 Anki 按 guid 匹配已有笔记原地更新，
+     │    复习进度保留、不会变成重复卡。本章引用的图片一并打进包里。
+     │    打包成功后，把本章渲染结果 + 源文件指纹记为一条「待提交条目」。
+     ▼ ⑦ 提交快照 —— 「记下『这章已经按这份内容生成过了』。」
+     │    本次收集的所有待提交条目合并进 snapshot.json 一次性落盘。
+     │    下次运行就以它为基线做差分与指纹判定。--dry-run 试运行不提交。
+     ▼ ⑧ 清理孤儿 mermaid 缓存 —— 「删掉不再被引用的缓存图。」
+     │    mermaid 源码改动后旧缓存文件成为孤儿，按快照记账（mermaid_caches）删除。
+     │    其它章节的文件不碰；缓存可再生，误删最多下次重渲染一次。
+     ▼ ⑨ 报告与清单落盘 —— 「告诉你这次生成了什么、要人工清理什么。」
+     │    output/report_all.txt（总汇总）、output/generated_packages.txt（本次生成的包清单）、
+     │    delete_list_NN.txt（候选删除的旧卡，有删除项时才写）。
      ▼
-     │  ② mtime 章节的最近更新时间判定     source.py  classify
-     │     · 比对 mtime_ns + size（sha256 兜底，防云同步保留时间戳）
-     │     · unchanged → 章节直接跳过（不解析/不渲染/不写包/不写快照）
-     │     · new / updated / same_mtime_content_changed / forced → 继续
-     ▼
-     │  ③ 解析                     parser.py  parse_file / _mark_bold
-     │     · 仅取「## 二、考点集锦」到下一个「##」之间的内容
-     │     · 整行 **考点 标题** 作为切分边界；标题行加粗先剥离，不进挖空集合
-     │     · 所有 **加粗片段** 替换为 <span class="slot" data-n> 占位并收集原文/行号
-     │     · D3 同章标题重复 → DuplicateTitleError（该文档终止，退出码 2，其余文档照常）
-     │     · 脏数据（括号残缺/跨行加粗/空加粗）只输出 warnings，不静默修正
-     ▼
-     │  ④ 渲染                     renderer.py  render_chapter / render_point
-     │     · markdown-it-py（html + table）→ BeautifulSoup 后处理
-     │     · 一考点一卡（D1）：正面挖空、反面全文
-     │     · D10：仅表格首行（表头行）加粗不挖空；数据行含第一列一律挖空
-     │     · 图片（D8）：src 改写为带 8 位内容 hash 的 basename；正面彻底去图，反面保留
-     │     · 生成 content_hash = sha256(首字段 + 正面HTML + 反面HTML + 章节字段)
-     ▼
-     │  ⑤ 快照差分                 builder.py  compute_diff  +  snapshot.py
-     │     · 与 .state/snapshot.json（上次已确认导入状态）比对
-     │     · 以考点标题为键、content_hash 为值 → 新增 / 内容变更 / 未变更 / 应删除
-     │     · 对「删除+新增」用 SequenceMatcher(≥0.6) 给出疑似重命名提示
-     ▼
-     │  ⑥ 决定包模式与打包          cli.py + builder.py  write_package
-     │     · full = not args.incremental or diff.snapshot_missing
-     │     · 默认全量 → 本章全部考点（含未变更）
-     │     · --incremental → 增量，只含 added + changed
-     │     · 快照缺失 → 强制全量
-     │     · genanki：固定 model_id、四字段、稳定 guid、分章牌组与标签、media_files（只带本包引用的图片）
-     ▼
-     │  ⑦ 写待确认快照             snapshot.py  update_pending
-     │     · 逐章累加 pending（notes + 源文件指纹），此时尚未提交
-     ▼
-     │  ⑧ 报告与清单落盘           builder.py  build_report / build_summary / write_package_list
-     │     · delete_list_NN.txt（有删除项时）、report_all.txt（汇总）、generated_packages.txt
-     │     · 删除项按标题升序；章节条目、包名条目按（卡片源、章号）升序
-     ▼
-     │  ⑨ 自动确认快照             cli.py + snapshot.py  confirm()
-     │     · 落盘后直接提交本次章节的 pending 到 snapshot.json（先备份 .bak.json）
-     │     · --dry-run 不确认；--confirm 保留为手动兜底
-     ▼
-[output/ 产物]   ──►  ⑩ 按删除清单核对删旧卡 ──► ⑪ 人工导入 Anki（分批）
+[你（人工）]  ⑩ 到 output/ 分批导入 apkg 到 Anki（分几次导入，避免多章同时导入报错）
+          ⑪ 按删除清单核对后删除旧卡（清单只是候选，核对后再删）
+          ⑫ 同步 AnkiWeb
 ```
 
 ---
@@ -69,24 +74,24 @@
 ### ① 配置加载与发现（config.py）
 - `config.yaml` 的 `sources` 是卡片源列表，一个节点 = 一个科目（独立源目录 / 命名规则 / 笔记类型 / 牌组 / 标签 / 命名空间 `scope`）。
 - 新增章节：按命名规则放入源目录即可；新增科目：复制一个配置节点即可。
-- `scope` 命名空间统一作用于 ① note guid ② 第一字段 ③ 快照键 ④ 输出子目录；高项 `scope` 为空以兼容旧版。
+- `scope` 命名空间统一作用于 ① note guid ② 第一字段 ③ 快照键 ④ 输出子目录；高项 `scope` 为空。
 - 禁用源 / 目录不存在的源只警告跳过，退出码 0。
 
-### ② mtime 判定（source.py）
-- 判定视图 = `snapshot.json.sources` + `pending.sources`（pending 覆盖），因此「已生成包但还没 confirm」不会重复生成。
-- 五种状态：`new` / `unchanged`（跳过）/ `updated` / `same_mtime_content_changed`（sha256 兜底）/ `forced`。
+### ② 内容指纹判定（source.py）
+- 判定视图 = `snapshot.json.sources`；快照在生成后直接提交。
+- 比对 `size + sha256`（多机同步友好）。四种状态：`new` / `unchanged`（跳过）/ `updated`（size 或 hash 变化）/ `forced`。
 
 ### ③ 解析（parser.py）
 - 考点边界：整行 `**考点 标题**`；正文为该标题行至下一个标题行之间。
 - 加粗标记：`_mark_bold` 把 `**...**` 替换为带序号的 slot 占位，收集原文与行号。
-- D3 唯一性：同章重复标题即抛 `DuplicateTitleError`，该文档不写 apkg / pending / 已确认快照，退出码 2。
+- D3 唯一性：同章重复标题即抛 `DuplicateTitleError`，该文档不写 apkg / 不提交快照，退出码 2。
 
-### ④ 渲染（renderer.py + templates/）
+### ④ 渲染（renderer.py + mermaid.py + templates/）
 - 四字段笔记类型 `高项·考点填空卡`：`考点标题`（第一字段，`第六章::标题`）、`正面内容`、`反面内容`、`考点所属章节`。
 - 正面：加粗片段 → 固定 6em 的 `<span class="blank">`（无文字无编号，避免泄题）；不含任何 `<img>`。
 - 反面：全文展示，仅实际挖空片段用 `<span class="ans">` 高亮；保留图片（basename 形式）。
-- 模板：暖黄配色，正反面均有 `.ag-head` 标题胶囊（章节 span 已注释、不再显示章节名）；背面不含 `{{FrontSide}}`、不重复题干；适配 `.nightMode`。
-- mermaid（v4.9）：```mermaid 代码块构建期渲染成 SVG（headless Edge + 内置 `templates/mermaid.min.js`，**无 Node 依赖**），走图片管线嵌入**反面**；正面不显示（D8）；渲染失败保留代码块并 warning。
+- 模板：暖黄配色，正反面均有 `.ag-head` 标题胶囊（不显示章节名）；背面不含 `{{FrontSide}}`、不重复题干；适配 `.nightMode`。
+- mermaid：```mermaid 代码块构建期渲染成 SVG（headless Edge + 内置 `templates/mermaid.min.js`，**无 Node 依赖**），走图片管线嵌入**反面**；正面不显示（D8）；渲染失败保留代码块并 warning。缓存 `.state/mermaid_cache/{包名前缀}_{键}.svg`（纳入 git 多机同步；同图不同章各存一份、同章重复共享）；快照章节节点 `mermaid_caches` 记账，快照提交后按章清理孤儿。
 
 ### ⑤ 快照差分（builder.py + snapshot.py）
 - 快照只表示「上次已确认导入的状态」，**不是 Anki 真实状态**；手工删卡/换设备/重装都会漂移，故删除清单只作候选，必须人工核对。
@@ -98,11 +103,15 @@
 - 无新增/变更且非全量 → 不生成 apkg（报告标注「无新增/变更笔记，未生成 apkg」）。
 - genanki 字段 HTML 不被转义，模板/表格/图片可安全写入。
 
-### ⑦ 两阶段快照与自动确认（snapshot.py + cli.py）
-- 生成包先写 `snapshot.pending.json`；报告落盘后**自动确认**，把本次处理章节的 pending notes + sources 记录搬进 `snapshot.json` 并弹出该章 pending。
-- confirm 前自动备份 `.bak.json`；`--dry-run` 不确认；`--confirm` 保留为手动兜底入口。
+### ⑦ 快照直接提交（snapshot.py + cli.py）
+- 生成包后收集本次处理章节的 notes + 源文件指纹，阶段 2 通过 `commit()` 一次性写入 `snapshot.json`。
+- 无 `snapshot.pending.json`、无 `snapshot.bak.json`；`--dry-run` 不提交。
 
-### ⑧ 报告落盘（builder.py）
+### ⑧ 清理孤儿 mermaid 缓存（cli.py）
+- 提交后按已提交章节的 `mermaid_caches` 记账，枚举 `.state/mermaid_cache/` 下该章包名前缀的实际文件，删除多出的孤儿。
+- 未更新、出错或其它章节的文件一律不碰；缓存可再生，误删最多导致下次重渲染一次；`--dry-run` 跳过。
+
+### ⑨ 报告落盘（builder.py）
 - 只要不是「全部文档失败」，就按各文档 `out_subdir` 在有删除项时写 `delete_list_NN.txt`，根目录写 `report_all.txt` 与 `generated_packages.txt`。全部失败时不创建任何 output 产物。
 - 排序：逐文档章节条目按（卡片源、章号）升序；删除项按标题升序；`generated_packages.txt` 按路径升序。
 
@@ -111,12 +120,10 @@
 ## 3. 快照状态机
 
 ```
-[空快照/首次运行] ──生成 apkg──► [pending]  ──再次生成/其它章──► [pending 累加]
+[空快照/首次运行] ──生成 apkg──► [snapshot.json 已提交]
       │                              │
-      │                              ├──落盘后自动 confirm（--confirm 兜底）──► [snapshot.json 已确认]
-      │                              │                │
-      │                              │     MD 未更新 ──► 直接跳过
-      │                              │     MD 更新   ──► 再次生成（基于已确认快照差分）
+      │     MD 未更新 ──► 直接跳过    │
+      │     MD 更新   ──► 再次生成（基于快照差分，提交覆盖该章条目）
       └──快照丢失/换设备──► [全量包（默认）]
 ```
 
@@ -124,12 +131,12 @@
 
 ## 4. 日常操作 SOP（人工）
 
-1. **双击 `run_daily.bat`**（等价 `uv run python build.py`）：为有更新的章节生成全量 apkg + 自动确认快照 + 打开 `output\report_all.txt` 即止，不自动打开 apkg。
+1. **双击 `run_daily.bat`**（等价 `uv run python build.py`）：为有更新的章节生成全量 apkg + 直接提交快照 + 打开 `output\report_all.txt` 即止，不自动打开 apkg。
 2. **到 `output/` 手动逐个导入 apkg**（分批，避免多章同时导入报错），在 Anki 导入对话框点「导入」并保持默认选项。
 3. **按 `report_all.txt` / `delete_list_NN.txt` 的搜索式**核对并删除旧卡。
 4. **同步 AnkiWeb**。
 
-> Anki 导入时按 note guid 匹配更新已有笔记、保留复习进度；相同内容不会重复建卡。快照已在生成后自动确认，无需再手动执行 `--confirm`（保留为兜底入口）。
+> Anki 导入时按 note guid 匹配更新已有笔记、保留复习进度；相同内容不会重复建卡。快照已在生成后直接提交，无需任何手动确认步骤。
 
 ---
 
@@ -138,13 +145,12 @@
 | 参数 | 作用 |
 |---|---|
 | `--chapter` | 只处理指定章节（`第六章` / `06` / 章名）；默认全部 |
-| `--source` | 只处理指定卡片源（name 子串），也可限定 `--confirm` 范围 |
+| `--source` | 只处理指定卡片源（name 子串） |
 | `--all` | 处理全部章节（默认行为，显式写出便于阅读） |
-| `--dry-run` | 只出报告，不写 apkg、不写 pending；同样遵守 mtime 判定 |
-| `--full` | 忽略 mtime 判定，强制重算所有章节（包默认即全量） |
+| `--dry-run` | 只出报告，不写 apkg、不提交快照；同样遵守内容指纹判定 |
+| `--full` | 忽略内容指纹判定，强制重算所有章节（包默认即全量） |
 | `--incremental` | 增量包，只含 added + changed（默认全量） |
-| `--force` | 忽略 mtime 强制重算；改了模板/渲染代码但 MD 未变时必须加 |
-| `--confirm` | 手动提交 pending 到已确认快照（兜底入口；正常已自动确认） |
+| `--force` | 忽略内容指纹判定强制重算；改了模板/渲染代码但 MD 未变时必须加 |
 | `--out` | 覆盖输出目录 |
 
 `run_daily.bat` 参数原样透传给 `build.py`，如 `run_daily.bat --full --chapter 第六章`。
@@ -158,7 +164,7 @@
 | `output/NN_章名.apkg`（高项在根目录；其余在 `output/<scope>/`） | 章节有更新（默认全量；`--incremental` 时含有新增/变更） | 一章一包：笔记、笔记类型、模板、本包引用图片 media |
 | `delete_list_NN.txt` | 该章存在删除项 | 随包同目录；删除清单（附 Anki 搜索式），供核对删旧卡 |
 | `output/report_all.txt` | 同上 | 全部卡片源汇总：源状态、逐文档状态、删除汇总、错误明细 |
-| `output/generated_packages.txt` | 同上 | 本次新生成 apkg 相对路径，带 `# generated_at` / `# count` / `# pending_updated` |
+| `output/generated_packages.txt` | 同上 | 本次新生成 apkg 相对路径，带 `# generated_at` / `# count` / `# snapshot_updated` |
 
 ---
 
@@ -167,7 +173,7 @@
 | 码 | 含义 |
 |---|---|
 | `0` | 正常（含跳过、含部分源被跳过） |
-| `1` | 环境/前置错误（配置唯一性校验失败、无匹配文档、`--source` 未命中、pending 损坏等） |
+| `1` | 环境/前置错误（配置唯一性校验失败、无匹配文档、`--source` 未命中、快照损坏等） |
 | `2` | 至少一个文档处理失败（报告含错误明细，仍会打开） |
 
 > 单个卡片源目录不存在不算错误；`snapshot.json` 版本不匹配只降级为警告并按「快照缺失」生成全量包。
@@ -178,7 +184,7 @@
 
 - **guid 不含内容 hash**：只由命名空间与标题派生，内容一改 guid 不变，导入才不会变重复卡。
 - **`model_id` / `id_salt` / `note_type` / `deck_prefix` / `tag_prefix` 一旦使用不得修改**：ID 漂移会让 Anki 新建重名笔记类型并切断更新链。
-- **两阶段提交**：生成先写 pending，报告落盘后自动确认提交 `snapshot.json`；`--confirm` 保留为手动兜底入口。
+- **快照直接提交**：生成后把本次处理章节直接写入 `snapshot.json`；无 pending / bak 文件，无手动确认步骤。
 
 ---
 

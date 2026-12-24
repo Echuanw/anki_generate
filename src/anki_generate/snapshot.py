@@ -1,11 +1,9 @@
-"""本地快照：两阶段提交（pending -> confirm）、源文件指纹、上一版备份。"""
+"""本地快照：生成后直接提交、源文件指纹（单文件，无 pending / bak）。"""
 
 from __future__ import annotations
 
 import json
-import shutil
 import sys
-from datetime import datetime
 from pathlib import Path
 
 from .renderer import RenderedChapter
@@ -17,24 +15,24 @@ def snapshot_path(state_dir: Path) -> Path:
     return state_dir / "snapshot.json"
 
 
-def pending_path(state_dir: Path) -> Path:
-    return state_dir / "snapshot.pending.json"
-
-
-def backup_path(state_dir: Path) -> Path:
-    return state_dir / "snapshot.bak.json"
-
-
 def empty() -> dict:
-    return {"version": VERSION, "generated_at": None, "chapters": {}, "sources": {}}
+    return {"version": VERSION, "chapters": {}, "sources": {}}
 
 
 def _migrate(data: dict) -> dict:
-    """v1 快照无 sources 字段，读内存升级即可，不改写磁盘。"""
+    """v1 快照无 sources 字段，读内存升级即可，不改写磁盘。
+
+    v4.11 起移除纯标识字段（无读取方）：顶层 ``generated_at`` 与源记录 ``recorded_at``；
+    存量文件里的旧值在下次落盘时随本迁移一并清除。
+    """
     data = json.loads(json.dumps(data))
     data["version"] = VERSION
     data.setdefault("chapters", {})
     data.setdefault("sources", {})
+    data.pop("generated_at", None)
+    for rec in data["sources"].values():
+        if isinstance(rec, dict):
+            rec.pop("recorded_at", None)
     return data
 
 
@@ -63,31 +61,33 @@ def notes_of(data: dict, key: str) -> dict:
     return data.get("chapters", {}).get(key, {}).get("notes", {})
 
 
+def mermaid_caches_of(data: dict, key: str) -> list[str]:
+    """章节引用的 mermaid 缓存文件名清单；旧快照缺该字段时按空清单处理。"""
+    return list(data.get("chapters", {}).get(key, {}).get("mermaid_caches", []))
+
+
 def sources_of(data: dict) -> dict:
     return data.get("sources", {})
 
 
 def gate_sources(state_dir: Path) -> dict:
-    """更新判定用的指纹视图 = 已确认快照 + 待确认快照（后者覆盖前者）。
+    """更新判定用的指纹视图 = 已确认快照的 sources。
 
-    用 pending 覆盖可避免「生成了包但尚未 --confirm」时重复生成同一版本。
+    快照在生成落盘后直接提交，不存在「已生成但未提交」的中间态。
     版本损坏时按缺失处理，让所有文档重新走一遍。
     """
     result: dict = {}
-    for path in (snapshot_path(state_dir), pending_path(state_dir)):
-        try:
-            result.update(sources_of(load(path)))
-        except (ValueError, json.JSONDecodeError) as exc:
-            print(f"[警告] {exc}，该快照的源文件指纹按缺失处理", file=sys.stderr)
+    try:
+        result.update(sources_of(load(snapshot_path(state_dir))))
+    except (ValueError, json.JSONDecodeError) as exc:
+        print(f"[警告] {exc}，该快照的源文件指纹按缺失处理", file=sys.stderr)
     return result
 
 
-def build_pending(base: dict, chapter: RenderedChapter, source: dict | None = None) -> dict:
-    """在传入的快照状态上叠加一个章节的笔记与源文件指纹。"""
-    data = _migrate(base)
-    data["generated_at"] = datetime.now().astimezone().isoformat(timespec="seconds")
+def build_entry(chapter: RenderedChapter) -> dict:
+    """由渲染结果构造一个章节快照条目。"""
     meta = chapter.chapter.meta
-    data["chapters"][meta.namespace] = {
+    return {
         "subject": meta.subject,
         "scope": meta.scope,
         "chapter": meta.key,
@@ -104,45 +104,27 @@ def build_pending(base: dict, chapter: RenderedChapter, source: dict | None = No
             rp.title: {"hash": rp.content_hash, "first_field": rp.first_field}
             for rp in chapter.points
         },
+        # 本章节引用的 mermaid 缓存文件名（.state/mermaid_cache/ 下，带包名前缀），
+        # 与 notes 同级；供构建后按章清理孤儿缓存（cli.py 阶段 2）。
+        "mermaid_caches": sorted({k for rp in chapter.points for k in rp.mermaid_caches}),
     }
-    if source:
-        data["sources"][source["file"]] = source
-    return data
 
 
-def update_pending(
-    state_dir: Path, base: dict, chapter: RenderedChapter, source: dict | None = None
-) -> dict:
-    """逐章累加 pending，避免多章节运行时后一章覆盖前一章。"""
-    pending = load(pending_path(state_dir))
-    if not pending.get("chapters"):
-        pending = _migrate(base)
-    data = build_pending(pending, chapter, source)
-    save(pending_path(state_dir), data)
-    return data
+def commit(
+    state_dir: Path, base: dict, entries: list[tuple[RenderedChapter, dict | None]]
+) -> list[str]:
+    """把本次处理的章节条目与源文件指纹直接提交进已确认快照。
 
-
-def confirm(state_dir: Path, key: str) -> bool:
-    p = pending_path(state_dir)
-    pending = load(p)
-    if key not in pending.get("chapters", {}):
-        return False
-
-    current = load(snapshot_path(state_dir))
-    s = snapshot_path(state_dir)
-    if s.exists():
-        shutil.copy2(s, backup_path(state_dir))
-    current = _migrate(current)
-    current["generated_at"] = pending.get("generated_at")
-    current["chapters"][key] = pending["chapters"][key]
-    for name, rec in pending.get("sources", {}).items():
-        if rec.get("chapter") == key:
-            current["sources"][name] = rec
-    save(s, current)
-
-    pending["chapters"].pop(key, None)
-    if pending["chapters"]:
-        save(p, pending)
-    elif p.exists():
-        save(p, empty())
-    return True
+    取代原两阶段提交（先写 pending、confirm 再逐章搬入并备份 .bak.json）：
+    逐章合并到运行开始时加载的快照后一次性落盘。返回提交的章节命名空间键列表。
+    """
+    data = _migrate(base)
+    keys: list[str] = []
+    for chapter, source in entries:
+        meta = chapter.chapter.meta
+        data["chapters"][meta.namespace] = build_entry(chapter)
+        if source:
+            data["sources"][source["file"]] = source
+        keys.append(meta.namespace)
+    save(snapshot_path(state_dir), data)
+    return keys

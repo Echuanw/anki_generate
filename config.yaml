@@ -16,9 +16,11 @@
 output_dir: "output"
 state_dir: ".state"
 
-# 最近更新时间判定：文件 mtime_ns + size 与上次生成记录一致则跳过，不生成 apkg。
+# 源文件更新判定：文件 size + sha256 与上次生成记录一致则跳过，不生成 apkg。
+# 不依赖 mtime：多电脑同步后 mtime 必变但内容常未变，此场景按「未变」跳过。
 mtime_guard: true
-# 兜底：mtime/size 都未变但内容 hash 变化时，仍按「已更新」处理，避免云同步/复制导致漏更新。
+# sha256 兜底：size 相同但内容 hash 变化时仍按「已更新」处理。
+# 设 false 退化为只比 size 的快速模式（可能漏掉同尺寸改内容的极端情况）。
 content_hash_guard: true
 
 # ===================================================================

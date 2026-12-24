@@ -31,7 +31,7 @@ class DuplicateTitleError(Exception):
             "[D3] 同一章节内出现重复考点标题，已终止本考点的生成。",
             f"  章节：{self.chapter}",
             f"  源文件：{self.source_path}",
-            "  该文档未生成 apkg、未写 pending 快照、未修改已确认快照；其他文档不受影响。",
+            "  该文档未生成 apkg、未提交快照；其他文档不受影响。",
         ]
         for title, rows in self.duplicates.items():
             lines.append(f"  重复标题：{title}    出现行号：{', '.join(str(n) for n in rows)}")

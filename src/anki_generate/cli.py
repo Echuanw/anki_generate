@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 import traceback
 from datetime import datetime
@@ -33,37 +34,57 @@ PACKAGE_LIST_NAME = "generated_packages.txt"
 
 
 def write_package_list(
-    out_dir: Path, packages: list[str], pending_updated: bool = False
+    out_dir: Path, packages: list[str], snapshot_updated: bool = False
 ) -> None:
     """覆盖写清单；即使本次没有新包也要写空清单，防止读到旧结果。
 
-    pending_updated 表示本次是否写入了待确认快照，作为记录保留；快照默认在
-    落盘后自动确认提交，--confirm 保留为手动兜底入口。
+    snapshot_updated 表示本次是否把处理章节的快照直接提交进了 snapshot.json，
+    作为记录保留。
     """
     lines = [
         "# 本次运行实际写出的 apkg（相对 output 目录），供人工核对；不再自动打开。",
         f"# generated_at={datetime.now().astimezone().isoformat(timespec='seconds')}",
         f"# count={len(packages)}",
-        f"# pending_updated={1 if pending_updated else 0}",
+        f"# snapshot_updated={1 if snapshot_updated else 0}",
         *sorted(packages),
     ]
     (out_dir / PACKAGE_LIST_NAME).write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+def cleanup_mermaid_cache(cfg: Config, keys: list[str]) -> list[str]:
+    """按章清理孤儿 mermaid 缓存；应在快照提交之后调用。
+
+    对每个本次确认的章节：以快照中该章的 ``mermaid_caches`` 记账为期望集，
+    枚举 ``.state/mermaid_cache/`` 下该章包名前缀（out_rel 去扩展名、"/" 换 "_"）
+    的实际文件，删除多出的孤儿。未更新、出错或其它章节的文件一律不碰；
+    缓存可再生，误删最多导致下次重渲染一次。返回删除的文件名清单。
+    """
+    try:
+        data = snap.load(snap.snapshot_path(cfg.state_dir))
+    except (ValueError, json.JSONDecodeError):
+        return []
+    cache_dir = cfg.state_dir / "mermaid_cache"
+    if not cache_dir.is_dir():
+        return []
+    removed: list[str] = []
+    for key in keys:
+        entry = data.get("chapters", {}).get(key)
+        if not entry:
+            continue
+        out_rel = entry.get("out_rel") or entry.get("out_name") or ""
+        if not out_rel:
+            continue
+        prefix = out_rel.removesuffix(".apkg").replace("/", "_") + "_"
+        expected = set(snap.mermaid_caches_of(data, key))
+        for f in cache_dir.glob("*.svg"):
+            if f.name.startswith(prefix) and f.name not in expected:
+                f.unlink()
+                removed.append(f.name)
+    return removed
+
+
 def _matches(meta, term: str) -> bool:
     return term in (meta.key, meta.name, meta.title, f"{meta.num:02d}")
-
-
-def _key_matches(key: str, entry: dict, term: str) -> bool:
-    if not term:
-        return True
-    if term in key or term == key:
-        return True
-    if any(term in str(entry.get(f, "")) for f in ("title", "name", "deck", "out_name", "out_rel")):
-        return True
-    if term.isdigit() and str(entry.get("out_name", "")).startswith(f"{int(term):02d}_"):
-        return True
-    return False
 
 
 def _result(file: str, status: str, **kw) -> dict:
@@ -84,38 +105,15 @@ def _result(file: str, status: str, **kw) -> dict:
     return base
 
 
-def _confirm(cfg: Config, args) -> int:
-    """--confirm 不受 mtime 判定与文档解析错误影响，直接提交 pending。"""
-    try:
-        pending = snap.load(snap.pending_path(cfg.state_dir))
-    except ValueError as exc:
-        print(f"[错误] {exc}", file=sys.stderr)
-        return 1
-    # 旧版 pending 没有 subject 字段，按第一个（旧版唯一的）卡片源归属。
-    legacy = cfg.sources[0].name if cfg.sources else cfg.name
-    keys = []
-    for key, entry in pending.get("chapters", {}).items():
-        if not _key_matches(key, entry, args.chapter):
-            continue
-        subject = entry.get("subject") or legacy
-        if args.source and not (args.source == subject or args.source in subject):
-            continue
-        keys.append(key)
-    done = [key for key in keys if snap.confirm(cfg.state_dir, key)]
-    print(f"已提交快照：{'、'.join(done) if done else '（无待确认项）'}")
-    return 0
-
-
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="按章节把各卡片源的考点 MD 生成 Anki apkg")
     ap.add_argument("--chapter", help="章节过滤，如 第六章 / 06 / 项目管理概论")
     ap.add_argument("--source", help="只处理指定卡片源（config.yaml sources 节点的 name）")
     ap.add_argument("--all", action="store_true", help="处理全部章节（默认）")
-    ap.add_argument("--dry-run", action="store_true", help="只出报告，不写 apkg、不写 pending")
+    ap.add_argument("--dry-run", action="store_true", help="只出报告，不写 apkg、不提交快照")
     ap.add_argument("--full", action="store_true", help="忽略 mtime 判定，强制重算所有章节（包默认即全量）")
     ap.add_argument("--incremental", action="store_true", help="增量包：只含新增 + 内容变更（默认全量）")
     ap.add_argument("--force", action="store_true", help="忽略最近更新时间判定，强制重新分析全部候选文档")
-    ap.add_argument("--confirm", action="store_true", help="导入并人工删除完成后提交快照")
     ap.add_argument("--out", help="覆盖输出目录")
     args = ap.parse_args(argv)
 
@@ -126,9 +124,6 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     out_dir = Path(args.out) if args.out else cfg.output_dir
-
-    if args.confirm:
-        return _confirm(cfg, args)
 
     sources = cfg.sources or [cfg]
     if args.source:
@@ -241,8 +236,8 @@ def main(argv: list[str] | None = None) -> int:
     report_jobs: list[tuple[int, str, bool, str]] = []
     reports_to_print: list[str] = []
     generated_pkgs: list[str] = []
-    pending_updated = False
-    confirmed_keys: list[str] = []
+    snapshot_updated = False
+    commit_entries: list[tuple[object, dict | None]] = []
     # 按（卡片源配置顺序、章号）升序处理，包清单、删除清单与报告随同升序
     for path, (meta, scfg) in sorted(
         metas.items(), key=lambda kv: (source_order.get(kv[1][1].name, 0), kv[1][0].num)
@@ -254,9 +249,9 @@ def main(argv: list[str] | None = None) -> int:
             if use_gate:
                 st = classify(path, gate.get(meta.source_key), cfg.content_hash_guard)
             elif cfg.mtime_guard:
-                st = SourceStatus("forced", "强制重算（--force / --full 忽略最近更新时间判定）")
+                st = SourceStatus("forced", "强制重算（--force / --full 忽略内容指纹判定）")
             else:
-                st = SourceStatus("forced", "mtime 判定已在 config.yaml 中关闭")
+                st = SourceStatus("forced", "源文件判定已在 config.yaml 中关闭")
             if st.state == "unchanged":
                 old = chap_out / meta.out_name
                 old_delete = out_dir / meta.delete_rel
@@ -290,12 +285,10 @@ def main(argv: list[str] | None = None) -> int:
                 write_package(scfg, rendered, points, chap_out / pkg_name)
                 generated_pkgs.append(meta.out_rel)
             if not args.dry_run:
-                snap.update_pending(
-                    cfg.state_dir, base, rendered,
-                    make_record(path, meta.namespace, meta.source_key),
+                commit_entries.append(
+                    (rendered, make_record(path, meta.namespace, meta.source_key))
                 )
-                pending_updated = True
-                confirmed_keys.append(meta.namespace)
+                snapshot_updated = True
 
             media_count = len({name for rp in points for name, _ in rp.media})
             report, delete_list = build_report(
@@ -347,16 +340,24 @@ def main(argv: list[str] | None = None) -> int:
     if args.force:
         mode_note += " + --force"
     if use_gate:
-        mode_note += " + mtime 最近更新时间判定"
+        mode_note += " + 内容指纹判定（size+sha256）"
 
-    # 自动确认：本次写过 pending 的章节，落盘前直接提交快照（--dry-run 不提交）。
-    auto_confirmed: list[str] = []
-    if pending_updated and not args.dry_run:
-        for key in confirmed_keys:
-            if snap.confirm(cfg.state_dir, key):
-                auto_confirmed.append(key)
-    if auto_confirmed:
-        mode_note += f" + 自动确认快照（{'、'.join(auto_confirmed)}）"
+    # 直接提交：本次处理过的章节连同源文件指纹一次性写入已确认快照（--dry-run 不提交）。
+    committed_keys: list[str] = []
+    if snapshot_updated and not args.dry_run:
+        committed_keys = snap.commit(cfg.state_dir, base, commit_entries)
+    if committed_keys:
+        mode_note += f" + 快照提交（{'、'.join(committed_keys)}）"
+
+    # 按章清理孤儿 mermaid 缓存：只处理本次提交的章节（快照账本已是最新）。
+    # 未更新 / 出错 / 其它章节的文件一律不碰；--dry-run 跳过（零写入语义）。
+    cache_cleanup: list[str] = []
+    if committed_keys:
+        cache_cleanup = cleanup_mermaid_cache(cfg, committed_keys)
+        if cache_cleanup:
+            mode_note += f" + 清理孤儿 mermaid 缓存 {len(cache_cleanup)} 个"
+            for name in cache_cleanup:
+                print(f"[清理] 已删除孤儿 mermaid 缓存：{name}")
 
     summary = build_summary(results, cfg, mode_note, source_lines)
 
@@ -369,7 +370,7 @@ def main(argv: list[str] | None = None) -> int:
             if has_del:
                 (target / f"delete_list_{num:02d}.txt").write_text(delete_list, encoding="utf-8")
         (out_dir / "report_all.txt").write_text(summary, encoding="utf-8")
-        write_package_list(out_dir, generated_pkgs, pending_updated)
+        write_package_list(out_dir, generated_pkgs, snapshot_updated)
 
     if args.chapter:
         for report in reports_to_print:
