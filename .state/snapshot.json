@@ -19,9 +19,9 @@
           "hash": "8f0a33e8ad1e0bbb9e952c65e153322ae7a4defffa68db53b9d4e63f9f38b2cb",
           "first_field": "第00章::整合管理过程——制定项目章程"
         },
-        "整合管理过程——制订项目管理计划": {
-          "hash": "44a9aa12620c253b5311223aea017a4e9312f582d4ef14545af7971ea7c340f6",
-          "first_field": "第00章::整合管理过程——制订项目管理计划"
+        "整合管理过程——制定项目管理计划": {
+          "hash": "250ee0eb0e737f649047b6293cef87283b0e2f37dd94687ef4dd705a398c3a72",
+          "first_field": "第00章::整合管理过程——制定项目管理计划"
         },
         "整合管理过程——指导与管理项目工作": {
           "hash": "ee1065c419c09bf2605758b7132c79be6de28980cc330afd6bfb0004d3cbee31",
@@ -42,6 +42,30 @@
         "整合管理过程——结束项目或阶段": {
           "hash": "51a611a3dcf3d75096694868dc17fa2b205773e87f941e27ba49135ff2f2bea9",
           "first_field": "第00章::整合管理过程——结束项目或阶段"
+        },
+        "范围管理过程——规划范围管理": {
+          "hash": "5cd1945cd20859f6cd7bf29b20f111ebe711b2064d2baa959debd026bb9b156f",
+          "first_field": "第00章::范围管理过程——规划范围管理"
+        },
+        "范围管理过程——收集需求": {
+          "hash": "7e2b278b18c1a05f836767acb49da540c55167d8d27d3be28ecc95971e53ee16",
+          "first_field": "第00章::范围管理过程——收集需求"
+        },
+        "范围管理过程——定义范围": {
+          "hash": "fb502531796fee1eb51a767aae70dd5cb882f641a38caa4da50cef34dd9c64ab",
+          "first_field": "第00章::范围管理过程——定义范围"
+        },
+        "范围管理过程——创建WBS": {
+          "hash": "a0bcd15eb1f1b2cedf6d49444381b66bc148841f378660c3aaca6002194f91fb",
+          "first_field": "第00章::范围管理过程——创建WBS"
+        },
+        "范围管理过程——确认范围": {
+          "hash": "e140a10f0accebc4bad502dd735df36463aafe0be5a47769a400a893cad24f1d",
+          "first_field": "第00章::范围管理过程——确认范围"
+        },
+        "范围管理过程——控制范围": {
+          "hash": "c50efcdae0e8133b65c78ccd53b828eb43bcd292ebe6017b000d8adeb94edb43",
+          "first_field": "第00章::范围管理过程——控制范围"
         },
         "工具与技术——专家判断": {
           "hash": "0b50ed3df239f8925a52d4eafead640a076f455b28f80d98270791bcf964d688",
@@ -100,18 +124,23 @@
           "first_field": "第00章::工具与技术——产品分析"
         },
         "工具与技术——分解": {
-          "hash": "8895070128a72f8df11b8b3122b0caea23756f92570f8772f8c0c2cd3c1721cc",
+          "hash": "1358568bba8936fcd0ec2fa19e33cccf157588d1a722200e4ab53120a9608a50",
           "first_field": "第00章::工具与技术——分解"
         },
+        "工具与技术——检查": {
+          "hash": "dea1857e026ec87ab4a6255b496db24bc8457a8f9b03563e1cc330ba4af34f6f",
+          "first_field": "第00章::工具与技术——检查"
+        },
         "重点输出输入1": {
-          "hash": "d2b27f3c79060ebcee571405bddb99195312ab8a3bfa99c7b33b39769adb9d2e",
+          "hash": "c0e518137be192848e778a23796ec367a104ef2396c533961051a4595cb36cae",
           "first_field": "第00章::重点输出输入1"
         },
         "重点输出输入2": {
-          "hash": "0db9afc5499b294d4ba77f50761b7856a93fd6bcb013134dc2cf2b121e6c11af",
+          "hash": "8511e4760316623c84c3fbad8ae3d7aa30fb78053e2f7692ac4858c6d1b535ff",
           "first_field": "第00章::重点输出输入2"
         }
-      }
+      },
+      "mermaid_caches": []
     },
     "第06章": {
       "subject": "高项",
@@ -279,7 +308,8 @@
           "hash": "8884b083394f280f5228927643db57059fbb4d2a6ff6e801d76823365844f95a",
           "first_field": "第06章::价值交付系统"
         }
-      }
+      },
+      "mermaid_caches": []
     },
     "第07章": {
       "subject": "高项",
@@ -371,7 +401,8 @@
           "hash": "e71480a45caf3a4e99f852b140e1941f3642b3c22eed57f8dd7c275b666d3443",
           "first_field": "第07章::项目评估报告内容大纲内容"
         }
-      }
+      },
+      "mermaid_caches": []
     },
     "第08章": {
       "subject": "高项",
@@ -392,7 +423,7 @@
           "first_field": "第08章::项目整合管理的目标"
         },
         "项目整合管理的负责人": {
-          "hash": "ad8820a98164aa2db598d86d2c48c0fb9e33bd5110ddfdd55e19fb8ae4e51cbf",
+          "hash": "95fee21dab6473b10e93da89c1be90869b20aa53a01d214fdf91049b3d506680",
           "first_field": "第08章::项目整合管理的负责人"
         },
         "项目的复杂性": {
@@ -408,7 +439,7 @@
           "first_field": "第08章::项目管理中设计到的四类文件"
         },
         "项目管理计划的理解": {
-          "hash": "6738c3684fe5e8d506642a6b87223d99e19306757fd0c65a0e986f393f120e5e",
+          "hash": "6ee53aa0cb0908de57f6b2fbe38d1fb64aa9c3f95631554ddd01fde2d28a1dde",
           "first_field": "第08章::项目管理计划的理解"
         },
         "项目文件的理解": {
@@ -420,7 +451,7 @@
           "first_field": "第08章::整合管理裁剪需要考虑的因素"
         },
         "项目章程理解": {
-          "hash": "85e4d0a7a9f09c0f7579764187f5be0338c695a5440875cac48f14dbbc35086c",
+          "hash": "db7d7d5c404f608b2fa718d157a385c6788e827acc8b11b43299cc4ceb931e96",
           "first_field": "第08章::项目章程理解"
         },
         "项目经理什么时候任命": {
@@ -432,31 +463,31 @@
           "first_field": "第08章::项目由项目以外的机构来启动"
         },
         "项目章程的内容": {
-          "hash": "3724add9465315f8bb4c1f469beb34f47ac2f4d46a43fe8f1db64d009cb654df",
+          "hash": "f1876e7ece9a15850e5b152545e220a8b6a3c891d780fcfc8cf0801e5ff5c813",
           "first_field": "第08章::项目章程的内容"
         },
         "假设日志的内容": {
-          "hash": "f419e8887eb6182d9671dca0bef85506f82f526a5ba2ef6b72ada9c5a15b42e9",
+          "hash": "d9b9a84006a02b3345c02d59b19058d73e67d8ed21c0ac3ab14102f319c13de9",
           "first_field": "第08章::假设日志的内容"
         },
         "过程在项目中的开展频次": {
-          "hash": "b84224ac2fa0b15397a7e80add29fb84f45dde52c8196b9f86a28df08cd836a5",
+          "hash": "cf9ea1bb5822c7cf538bbfa0527acdd45dbdca0927f77f08a96afaa51a106986",
           "first_field": "第08章::过程在项目中的开展频次"
         },
         "批准的变更请求和CCB的理解": {
-          "hash": "9c8464189a12ea37c0cf19cb7775fd4ffa2ae0095765ee102261352515765a9f",
+          "hash": "886e1820cd7a0a83475bfe98d95c50b63c58c011866af43f4f462f674661d714",
           "first_field": "第08章::批准的变更请求和CCB的理解"
         },
         "可交付成果的理解": {
-          "hash": "d4a8224f4a673e2b25a7f2e8c4de2f2e9b9dc2857064bcd61d2337133a79806c",
+          "hash": "7cad82932b0d29f1cf0dc07b5b63bb5942435257bb9601858d4dd4b138939bcd",
           "first_field": "第08章::可交付成果的理解"
         },
         "工作绩效数据，信息，报告的理解": {
-          "hash": "4578969f989bc670b3d8031f804ccd9d0ae70ac03889fe8513e78509c74600c0",
+          "hash": "5c0891bc6eb5112ae6e4db5c4e23c6d335869f0e27c3b5f18e87cf45f6e94f64",
           "first_field": "第08章::工作绩效数据，信息，报告的理解"
         },
         "变更请求的理解": {
-          "hash": "305d8c782180a43f55fc8559807f7deff98275c2bd3b7d8c0524d878cdaa201d",
+          "hash": "cb43cf991dc731378fc43ed7381f1efc1afd3219555f45d1d8855130d96e68f6",
           "first_field": "第08章::变更请求的理解"
         },
         "监督的理解": {
@@ -464,67 +495,160 @@
           "first_field": "第08章::监督的理解"
         },
         "监控项目工作过程主要关注": {
-          "hash": "6c62243b99382b3de4b4a7ba5f5e6a14bff24be41574e2ec7aa8e06333e5ae42",
+          "hash": "7bb18c0480463f516cee00440872c62b205c014a391f31c8d3128bbca6323f4a",
           "first_field": "第08章::监控项目工作过程主要关注"
         },
         "实施整体变更控制过程的理解": {
-          "hash": "ae8ac5f6dd38c3e77e002c7823a7ad07ea049480439d42b2b3fad99b16815aa8",
+          "hash": "d6d3384584ba2b5ac153e37ea536d390ad4e342ef45780b42c76927be4ecd15c",
           "first_field": "第08章::实施整体变更控制过程的理解"
         },
         "变更控制工具的理解": {
-          "hash": "ae8b58ebe8ea40d0b93dfa89a6cdc3308f95d2dfcb9551b5b55f08aedc5b6324",
+          "hash": "4b39249e747ddd322700f8b8bad14f82b2962c0262981c68046c71f49ee6e2cb",
           "first_field": "第08章::变更控制工具的理解"
         },
         "结束项目或阶段过程所需执行的活动": {
-          "hash": "ff81ac3359b2cafc40ee09f95256ec404dc04f539641a4711aabb8bb34325ef2",
+          "hash": "9d51945050e961d75468a32ce552d485e4748e9d8d0cbaf39ab7a64afc0f6116",
           "first_field": "第08章::结束项目或阶段过程所需执行的活动"
         },
         "验收的可交付成果": {
-          "hash": "cb048259f16de7dd462dc9c82d04100cb9a51414d53bcb04a7e31c4fba58b005",
+          "hash": "e3e7b3550dcb361100078fec803079737e8827d4b814a64eefc6b0ed80b9f93f",
           "first_field": "第08章::验收的可交付成果"
         },
         "项目最终报告": {
-          "hash": "e7246660b80d8a5a2fd1bb69e86981ff44537b1bd60e8f1e18cb6a4807f30618",
+          "hash": "117a98880c236e0ee7fb0335863de9f2d7d6952f54f0c36c115936b2a6a93853",
           "first_field": "第08章::项目最终报告"
         }
       },
       "mermaid_caches": [
-        "08_项目整合管理_4ca7b3b61917a7ca.svg"
+        "08_项目整合管理_c62db0c36844cf2a.svg"
       ]
+    },
+    "第09章": {
+      "subject": "高项",
+      "scope": "",
+      "chapter": "第09章",
+      "deck": "高项::客观题::第09章",
+      "deck_id": 774651883,
+      "tag": "高项/客观题/第09章",
+      "title": "第九章 项目范围管理",
+      "name": "项目范围管理",
+      "out_name": "09_项目范围管理.apkg",
+      "out_rel": "09_项目范围管理.apkg",
+      "source_file": "01.客观题考点 - 第09章 项目范围管理.md",
+      "source": "D:\\Notes\\Dev_Note\\Other_Notes\\高项\\01.客观题考点 - 第09章 项目范围管理.md",
+      "notes": {
+        "项目范围管理的理解": {
+          "hash": "2150a073a4e71027a38713fbc4af4015937cf520436dd912dc2952771d62819b",
+          "first_field": "第09章::项目范围管理的理解"
+        },
+        "产品范围和项目范围的理解": {
+          "hash": "56a22ee21e1edc8281e424a36be0157da6b21d46045378e6b6822d5055412e4c",
+          "first_field": "第09章::产品范围和项目范围的理解"
+        },
+        "不同生命周期类型如何管理项目范围": {
+          "hash": "d2440513b1b7af08fca7ff5fee34538404d691b54478c2c4ff83eb197e691a46",
+          "first_field": "第09章::不同生命周期类型如何管理项目范围"
+        },
+        "范围管理裁剪时考虑的因素": {
+          "hash": "87828129b8b44ea7e5b4bbb31dc8b34e25982d5fd68f90470ab2e9a19f8e2751",
+          "first_field": "第09章::范围管理裁剪时考虑的因素"
+        },
+        "规划范围管理输出的理解": {
+          "hash": "e15c8ed85b06a1ea14426bdd7969ad65700b174d46670bc48e88a5cb00e083f5",
+          "first_field": "第09章::规划范围管理输出的理解"
+        },
+        "需求管理计划的内容": {
+          "hash": "fd55e4921a9e4639dec573e1895cc8c1703687a9d304bc9281128c3df70f7e92",
+          "first_field": "第09章::需求管理计划的内容"
+        },
+        "范围管理计划的内容": {
+          "hash": "3cf4c21c8e72bffc5b65b078f7696a074a98e3a3a56d872bd989e7e730aacb91",
+          "first_field": "第09章::范围管理计划的内容"
+        },
+        "需求文件的理解": {
+          "hash": "40451797bfd333579acc88535ff656c4815af6fca97ce4f86f381584c4b86462",
+          "first_field": "第09章::需求文件的理解"
+        },
+        "需求跟踪矩阵的理解": {
+          "hash": "67a4c6e2cbc671d437f5c666e21ba3ad4077a069e27484a54972b763a6840797",
+          "first_field": "第09章::需求跟踪矩阵的理解"
+        },
+        "项目范围说明书的理解": {
+          "hash": "8d64f2f7e4101d2db3b39dc0dbcac2b4bf45cd622b5298e5bea8601faaeaad54",
+          "first_field": "第09章::项目范围说明书的理解"
+        },
+        "WBS和分解的理解": {
+          "hash": "85ca7403d12aa68c159342ec56692001bf72612e73975218ba8bcadff1857e09",
+          "first_field": "第09章::WBS和分解的理解"
+        },
+        "WBS 分解要开展的活动和分解时要注意哪些方面": {
+          "hash": "f70dd8e332c98f82009e2da9bf040f6081c4e12fc1f85a227d053ababe453edd",
+          "first_field": "第09章::WBS 分解要开展的活动和分解时要注意哪些方面"
+        },
+        "范围基准的理解": {
+          "hash": "208ca298dd619c47519d927f60207570a72fa5f894cd49f9d4c3960b695f272c",
+          "first_field": "第09章::范围基准的理解"
+        },
+        "确认范围或组织验收会议的一般步骤": {
+          "hash": "68784d24ec7e8e8467f617b1b21e9eed3f97876b6a71b288eb245efb8d1f829b",
+          "first_field": "第09章::确认范围或组织验收会议的一般步骤"
+        },
+        "确认范围与控制质量的联系": {
+          "hash": "45a7f812f7dfe7369ecbed35882953fb581913b73ef5d65927bb9a4f6d1ffee6",
+          "first_field": "第09章::确认范围与控制质量的联系"
+        },
+        "确认范围时项目干系人进行需要检查问题": {
+          "hash": "4f7dce3536935b89c9082ef9c714016755a59974251b6d4ee2f6bd1045f4dfe6",
+          "first_field": "第09章::确认范围时项目干系人进行需要检查问题"
+        },
+        "确认范围时不同干系人关注点的不同": {
+          "hash": "296803d81163800c435c80b1b02c4cd859028b1004063f4fb19a9361e39c768f",
+          "first_field": "第09章::确认范围时不同干系人关注点的不同"
+        }
+      },
+      "mermaid_caches": []
     }
   },
   "sources": {
     "01.客观题考点 - 第00章 工具输入输出总结.md": {
       "file": "01.客观题考点 - 第00章 工具输入输出总结.md",
       "chapter": "第00章",
-      "mtime_ns": 1798118583063986200,
-      "mtime": "2026-12-24 21:23:03",
-      "size": 44916,
-      "sha256": "bc3dc8d81bde8bf36d0a125b7f1f1c30d3d68fa95eba2b372993bdab2ed8b754"
+      "mtime_ns": 1798168749078946900,
+      "mtime": "2026-12-25 11:19:09",
+      "size": 60418,
+      "sha256": "404873767c87d6cd21ad701e6c89a24f6ff8eb36cc237e16c772ca8c0a558077"
     },
     "01.客观题考点 - 第06章 项目管理概论.md": {
       "file": "01.客观题考点 - 第06章 项目管理概论.md",
       "chapter": "第06章",
-      "mtime_ns": 1798118583063986200,
-      "mtime": "2026-12-24 21:23:03",
-      "size": 71858,
-      "sha256": "9a627762d1f37ea31ecb1413b538bbc90e6836ba22e0c43aec7a30fba8165065"
+      "mtime_ns": 1798096129001494000,
+      "mtime": "2026-12-24 15:08:49",
+      "size": 71207,
+      "sha256": "79c781ebbe4e4856b797e31bb16cc2255c72afa7fa56ffdcbef18e05763500ec"
     },
     "01.客观题考点 - 第07章 项目立项管理.md": {
       "file": "01.客观题考点 - 第07章 项目立项管理.md",
       "chapter": "第07章",
-      "mtime_ns": 1798118583063986200,
-      "mtime": "2026-12-24 21:23:03",
-      "size": 16343,
-      "sha256": "7809ae098eb7edb067e0bf0d21b16dd28a617ca2ee77a3a780d0ca7516f26aed"
+      "mtime_ns": 1798094902606692700,
+      "mtime": "2026-12-24 14:48:22",
+      "size": 16101,
+      "sha256": "63ac9aec7eb1b672e1b229809476b7f7e4f10535095574317370bf04d4437b3c"
     },
     "01.客观题考点 - 第08章 项目整合管理.md": {
       "file": "01.客观题考点 - 第08章 项目整合管理.md",
       "chapter": "第08章",
-      "mtime_ns": 1798122056026609900,
-      "mtime": "2026-12-24 22:20:56",
-      "size": 24531,
-      "sha256": "ed39cad25a3082b7eb215a5ced7fe5824d9c7b3762074c070e0e1163d1ff34ab"
+      "mtime_ns": 1798175342484608200,
+      "mtime": "2026-12-25 13:09:02",
+      "size": 25446,
+      "sha256": "ca175034272d1311e2f940c623a1ddca80d6f764c3a6f1f3bc0ce3a053397d12"
+    },
+    "01.客观题考点 - 第09章 项目范围管理.md": {
+      "file": "01.客观题考点 - 第09章 项目范围管理.md",
+      "chapter": "第09章",
+      "mtime_ns": 1798181371182480200,
+      "mtime": "2026-12-25 14:49:31",
+      "size": 28481,
+      "sha256": "81ff67fe50783734f0f26a98499bad67f83113f426761225a0d8e5cdbef15944"
     }
   }
 }
