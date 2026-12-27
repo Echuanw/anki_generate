@@ -394,11 +394,32 @@ def start_card_evaluation(card, task_manager=None) -> bool:
     )
 
 
-def _eval_back_box(html: str) -> None:
-    """把判分盒子 HTML 幂等注入当前 WebView（单一容器，绝不出现第二个盒子）。
+def _run_on_main(fn) -> bool:
+    """把 fn 调度到 Anki 主线程执行（Qt WebView / GUI 仅允许主线程访问）。
 
-    #av-back-box 已存在 → 替换其 outerHTML；不存在 → 追加到 #qa 容器（兜底 body）。
-    调用方需自行处理异常；本函数假定 aqt 可用。
+    - aqt 可用且 mw.taskman.run_on_main 存在：调度执行，返回 True；
+    - 非 Anki 环境（无 aqt / mw 为 None / 无 taskman）：静默返回 False，不抛异常。
+    """
+    try:
+        from aqt import mw  # 延迟 import：仅 Anki 内可用
+
+        if mw is None:
+            return False
+        runner = getattr(getattr(mw, "taskman", None), "run_on_main", None)
+        if runner is None:
+            log.debug("_run_on_main：当前 Anki 无 taskman.run_on_main，跳过")
+            return False
+        runner(fn)
+        return True
+    except Exception:  # noqa: BLE001  非 Anki 环境 / reviewer 未就绪时忽略
+        log.debug("_run_on_main：调度到主线程失败（非 Anki 环境可忽略）")
+        return False
+
+
+def _eval_back_box_now(html: str) -> None:
+    """主线程实际执行体：把判分盒子 HTML 幂等写入当前 WebView。
+
+    必须在主线程调用（Qt WebEngine 跨线程访问会 fatal crash）；调用方需保证环境可用。
     """
     from aqt import mw  # 延迟 import：仅 Anki 内可用
 
@@ -412,6 +433,14 @@ def _eval_back_box(html: str) -> None:
         "qa.insertAdjacentHTML('beforeend',html);})();"
     )
     mw.reviewer.web.eval(js)
+
+
+def _eval_back_box(html: str) -> None:
+    """把判分盒子 HTML 幂等注入当前 WebView（单一容器，绝不出现第二个盒子）。
+
+    后台线程也可安全调用：实际 web.eval 经 _run_on_main 调度到主线程执行。
+    """
+    _run_on_main(lambda: _eval_back_box_now(html))
 
 
 def _on_task_update(guid, ord_, status: str, payload) -> None:
@@ -434,13 +463,17 @@ def _on_task_update(guid, ord_, status: str, payload) -> None:
 def _on_auth_failed(err) -> None:
     """TaskManager.on_auth_failed 真实实现：弹提示请用户检查本地口令配置。
 
-    延迟 import aqt.utils（showInfo / tooltip），失败静默。
+    该回调在后台判分线程触发，弹窗（showInfo/tooltip）经 _run_on_main 调度到主线程；
+    非 Anki 环境（测试环境）静默跳过，不报错。
     """
     message = f"evoice 口令可能失效：{getattr(err, 'message', err)}，请检查本地口令配置。"
-    try:
-        from aqt import mw  # 延迟 import：仅 Anki 内可用
 
-        if mw is not None:
+    def _notify_on_main() -> None:
+        try:
+            from aqt import mw  # 延迟 import：仅 Anki 内可用
+
+            if mw is None:
+                return
             try:
                 from aqt.utils import showInfo  # 延迟 import
 
@@ -454,5 +487,8 @@ def _on_auth_failed(err) -> None:
                 tooltip(message)
             except Exception:  # noqa: BLE001
                 pass
-    except Exception:  # noqa: BLE001  非 Anki 环境时忽略
-        log.debug("on_auth_failed：弹提示失败（非 Anki 环境可忽略）")
+        except Exception:  # noqa: BLE001  非 Anki 环境时忽略
+            log.debug("on_auth_failed：弹提示失败（非 Anki 环境可忽略）")
+
+    if not _run_on_main(_notify_on_main):
+        log.debug("on_auth_failed：非 Anki 环境或无线程调度能力，跳过提示")
