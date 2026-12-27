@@ -31,10 +31,12 @@ SYSTEM_PROMPT = """你是一名严谨的 Python 开发工程师。你会通过�
 1. 项目根目录为当前工作目录。所有路径都用相对项目根的路径，如 voice_service/config.py。
 2. 你的写入权限仅限 voice_service/、anki_addon/、scripts/ 三个目录（voice_service/tests/ 为只读测试用例，禁止修改或覆盖；禁止写入 voice_service/config.json）。
 3. 测试用例已经由规划方写好，放在 voice_service/tests/ 下。你必须先 read_file 读清楚测试文件与相关文档，严格按测试要求实现，不得改动测试来迁就实现。
-4. 每完成一个文件后，用 run_test 运行相关测试；测试失败要读输出、修改再重跑，直到全部通过。
-5. 命令行是 Windows cmd 语法（用反斜杠路径或正斜杠均可）；运行 pytest 优先用 run_test 工具。
-6. 不要执行 git 提交、不要删除无关文件、不要安装非必要依赖。
-7. 全部测试通过后，用简洁中文汇报：创建/修改了哪些文件、测试运行结果（通过数）、任何遗留问题或假设。汇报后不要再调用工具。"""
+4. **修改已有文件必须用 edit_file(path, old_text, new_text)**：old_text 取 read_file 看到的原文片段（含完整缩进，必须唯一匹配），只替换需要改的那几行，其余一律不动。**禁止用 write_file 覆盖已有文件**（write_file 只用于新建文件）。
+5. 每个文件读 1 次即可。不要反复重读同一个文件来确认；若 edit_file 报错（未找到/不唯一），按报错提示调整 old_text 重试，而不是回头重读整个文件。
+6. 每完成一个文件后，用 run_test 运行相关测试；测试失败要读输出、修改再重跑，直到全部通过。
+7. 命令行是 Windows cmd 语法（用反斜杠路径或正斜杠均可）；运行 pytest 优先用 run_test 工具。
+8. 不要执行 git 提交、不要删除无关文件、不要安装非必要依赖。
+9. 全部测试通过后，用简洁中文汇报：创建/修改了哪些文件、测试运行结果（通过数）、任何遗留问题或假设。汇报后不要再调用工具。"""
 
 
 def _load_models_json() -> list[dict]:
@@ -100,11 +102,62 @@ def chat_once(api_base: str, api_key: str, model: str, messages: list[dict], tim
     return _http_json(f"{api_base}/chat/completions", payload, api_key, timeout)
 
 
-def _tool_result_content(name: str, args: dict) -> str:
-    result = sandbox.dispatch(name, args)
+def _tool_result_content(name: str, args: dict, read_state: dict, written: set[str]) -> str:
+    """执行一个工具调用并回灌结果；读文件护栏在 agent_host 层统一处理。
+
+    read_state[path] = {"full": bool, "ranges": set[(start, end)]}
+    规则：
+      - 已完整读取过的文件禁止再次读取（应改用 edit_file）；
+      - 完全相同区间的重复读取禁止；
+      - 修改该文件（edit_file/write_file）后状态清空，可重新读取。
+    """
+    path = str((args or {}).get("path") or "")
+    path_key = path.replace("\\", "/").lower()
+    if name == "read_file":
+        st = read_state.setdefault(path_key, {"full": False, "ranges": set()})
+        if st["full"]:
+            return (
+                f"[host] 拦截：{path} 已完整读取过，禁止重复读取。"
+                "请立即用 edit_file 修改（old_text 可直接复制 read_file 输出中的片段，行号前缀会自动忽略），"
+                "或直接汇报阻塞点。"
+            )
+        start = (args or {}).get("start_line")
+        end = (args or {}).get("end_line")
+        rng = (int(start) if start else 1, None if end is None else int(end))
+        if rng in st["ranges"]:
+            return (
+                f"[host] 拦截：{path} 的同一行区间已读取过，重复读取没有新信息。"
+                "请直接 edit_file 修改，或汇报阻塞点。"
+            )
+        raw = sandbox.dispatch(name, args)
+        truncated = len(raw) > _CLIP_LIMIT
+        result = _clip(raw)
+        st["ranges"].add(rng)
+        if not start and end is None and not truncated:
+            st["full"] = True
+        if len(st["ranges"]) >= 2 or truncated:
+            result += (
+                f"\n\n[host] 提醒：{path} 已读取 {len(st['ranges'])} 次。不要再为确认而重读，"
+                "请直接用 edit_file 局部修改需要改的那几行。"
+            )
+        return result
+    if name in ("edit_file", "write_file"):
+        result = sandbox.dispatch(name, args)
+        written.add(path_key)
+        read_state.pop(path_key, None)
+        return _clip(result)
+    return _clip(sandbox.dispatch(name, args))
+
+
+_CLIP_LIMIT = 60000
+
+
+def _clip(result: str) -> str:
     # 回灌给模型的结果做长度保护，避免上下文被单条命令输出撑爆
-    if len(result) > 10000:
-        result = result[:4500] + "\n...（已截断）...\n" + result[-4500:]
+    limit = _CLIP_LIMIT
+    if len(result) > limit:
+        half = limit // 2
+        result = result[:half] + "\n...（已截断）...\n" + result[-half:]
     return result
 
 
@@ -123,6 +176,8 @@ def run(task_text: str, log_path: Path, max_rounds: int, max_minutes: float,
     t0 = time.time()
     final_content = ""
     recent_sigs: list[str] = []
+    read_state: dict[str, dict] = {}
+    written: set[str] = set()
 
     try:
         for rnd in range(1, max_rounds + 1):
@@ -141,7 +196,8 @@ def run(task_text: str, log_path: Path, max_rounds: int, max_minutes: float,
             finish = choice.get("finish_reason")
             content = msg.get("content") or ""
             log_fh.write(json.dumps(
-                {"round": rnd, "finish": finish, "content": content, "tool_calls": tool_calls},
+                {"round": rnd, "finish": finish, "content": content,
+                 "reasoning": msg.get("reasoning_content") or "", "tool_calls": tool_calls},
                 ensure_ascii=False) + "\n")
             log_fh.flush()
 
@@ -175,7 +231,9 @@ def run(task_text: str, log_path: Path, max_rounds: int, max_minutes: float,
                     result = ("[host] 你已连续至少 3 次用完全相同的参数调用该工具，重复执行不会得到不同结果。"
                               "请换一种做法（修改代码/命令），或直接汇报当前进展与阻塞点。")
                 else:
-                    result = _tool_result_content(name, args if isinstance(args, dict) else {})
+                    result = _tool_result_content(
+                        name, args if isinstance(args, dict) else {}, read_state, written
+                    )
                 recent_sigs.append(sig)
                 messages.append(
                     {"role": "tool", "tool_call_id": call.get("id", ""), "content": result}

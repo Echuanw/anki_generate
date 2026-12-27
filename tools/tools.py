@@ -130,7 +130,10 @@ def read_file(path: str, start_line: int = 1, end_line: int | None = None) -> st
     end = len(lines) if end_line is None else min(len(lines), int(end_line))
     chunk = lines[start - 1 : end]
     numbered = "\n".join(f"{i + start:>4}| {line}" for i, line in enumerate(chunk))
-    header = f"[read_file] {_rel(p)} (共 {len(lines)} 行，显示 {start}-{min(end, len(lines))})\n"
+    header = (
+        f"[read_file] {_rel(p)} (共 {len(lines)} 行，显示 {start}-{min(end, len(lines))})\n"
+        "提示：修改本文件请用 edit_file(path, old_text, new_text)；old_text 可直接复制下方片段，行号前缀会自动忽略。\n"
+    )
     return header + numbered
 
 
@@ -155,6 +158,72 @@ def write_file(path: str, content: str) -> str:
     return f"[write_file] 已写入 {_rel(p)}（{len(content)} 字符）"
 
 
+_LINENO_PREFIX = re.compile(r"^\s*\d+\| ?", re.M)
+
+
+def _strip_lineno_prefix(text: str) -> str:
+    """若文本每一非空行都带 read_file 的行号前缀（如 '  12| code'），自动剥离。"""
+    lines = text.split("\n")
+    nonempty = [ln for ln in lines if ln.strip()]
+    if not nonempty:
+        return text
+    if not all(_LINENO_PREFIX.match(ln) for ln in nonempty):
+        return text
+    return "\n".join(_LINENO_PREFIX.sub("", ln) for ln in lines)
+
+
+def edit_file(path: str, old_text: str, new_text: str) -> str:
+    """局部替换文件内容：old_text 必须在文件中唯一匹配，否则报错要求补充上下文。
+
+    old_text 允许直接复制 read_file 的输出片段（带 "NNN| " 行号前缀时会自动剥离）。
+    """
+    if not isinstance(old_text, str) or not old_text:
+        raise ToolError("old_text 不能为空")
+    if not isinstance(new_text, str):
+        raise ToolError("new_text 必须为字符串")
+    p = _norm(path)
+    _check_writable(p)
+    if not p.is_file():
+        raise ToolError(f"文件不存在: {_rel(p)}（新建文件请用 write_file）")
+    is_bat = p.suffix.lower() in (".bat", ".cmd")
+    raw = p.read_bytes()
+    if is_bat:
+        try:
+            text = raw.decode("gbk").replace("\r\n", "\n")
+        except UnicodeDecodeError as exc:
+            raise ToolError(f"批处理文件解码失败: {exc}") from exc
+    else:
+        try:
+            text = raw.decode("utf-8").replace("\r\n", "\n")
+        except UnicodeDecodeError as exc:
+            raise ToolError(f"文件不是 UTF-8 文本: {_rel(p)}") from exc
+    old_n = _strip_lineno_prefix(old_text.replace("\r\n", "\n"))
+    new_n = new_text.replace("\r\n", "\n")
+    count = text.count(old_n)
+    if count == 0:
+        stripped = old_n.strip("\n")
+        if stripped and stripped != old_n and text.count(stripped) == 1:
+            raise ToolError("old_text 首尾换行不匹配：文件里能唯一匹配到去掉首尾换行后的文本，请调整 old_text 的首尾换行")
+        raise ToolError("未找到 old_text：请按 read_file 带行号的原样文本核对（注意缩进、标点与换行）")
+    if count > 1:
+        raise ToolError(f"old_text 在文件中匹配到 {count} 处，不唯一：请补充更多上下文行使其唯一")
+    idx = text.index(old_n)
+    line_no = text[:idx].count("\n") + 1
+    updated = text[:idx] + new_n + text[idx + len(old_n):]
+    if is_bat:
+        try:
+            data = updated.replace("\n", "\r\n").encode("gbk")
+        except UnicodeEncodeError as exc:
+            raise ToolError(f"批处理脚本只能使用 GBK 可编码的字符: {exc}") from exc
+        p.write_bytes(data)
+    else:
+        p.write_bytes(updated.encode("utf-8"))
+    return (
+        f"[edit_file] 已修改 {_rel(p)}（第 {line_no} 行起，"
+        f"旧 {old_n.count(chr(10)) + 1} 行 -> 新 {new_n.count(chr(10)) + 1} 行）"
+    )
+
+
 def delete_file(path: str) -> str:
     p = _norm(path)
     _check_writable(p)
@@ -173,6 +242,13 @@ def _check_command(command: str) -> None:
     for pattern, reason in _DENY_CMDS:
         if re.search(pattern, low):
             raise ToolError(f"命令被沙箱拦截（{reason}）: {command[:200]}")
+    # 禁止用 shell 读源码（编码/截断/乱码不可控），必须用 read_file
+    if re.search(r"\b(get-content|gc|type|readalltext)\b", low) and re.search(
+        r"(anki_addon|voice_service|scripts)[\\/][^\s\"']*\.(py|json|bat|txt|md)", low
+    ):
+        raise ToolError(
+            "禁止用命令行读项目文件（输出会有编码问题）；请改用 read_file 工具（可传 start_line/end_line 分区间读取）"
+        )
     # 非 uv 的裸 pip install 拦截
     for m in re.finditer(r"\bpip3?\s+install\b", low):
         prefix = low[max(0, m.start() - 8) : m.start()]
@@ -258,11 +334,13 @@ def dispatch(name: str, args: dict[str, Any]) -> str:
     handlers = {
         "read_file": read_file,
         "write_file": write_file,
+        "edit_file": edit_file,
         "delete_file": delete_file,
         "run_cmd": run_cmd,
         "run_test": run_test,
     }
     ok = False
+    result = ""
     try:
         if name not in handlers:
             raise ToolError(f"未知工具: {name}")
@@ -270,13 +348,16 @@ def dispatch(name: str, args: dict[str, Any]) -> str:
         ok = True
         return result
     except TypeError as exc:
-        return f"[工具参数错误] {name}: {exc}"
+        result = f"[工具参数错误] {name}: {exc}"
+        return result
     except ToolError as exc:
-        return f"[工具拒绝/失败] {exc}"
+        result = f"[工具拒绝/失败] {exc}"
+        return result
     except Exception as exc:  # noqa: BLE001
-        return f"[工具异常] {name}: {type(exc).__name__}: {exc}"
+        result = f"[工具异常] {name}: {type(exc).__name__}: {exc}"
+        return result
     finally:
-        _audit(name, args or {}, 0, ok)
+        _audit(name, args or {}, len(result), ok)
 
 
 # --------------------------------------------------------------------------- #
@@ -303,7 +384,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "write_file",
-            "description": "创建或整体覆盖写入一个文件（UTF-8）。仅允许写入 voice_service/、anki_addon/、scripts/ 目录；测试目录只读。",
+            "description": "创建新文件或整体覆盖写入。仅用于新建文件；修改已有文件请用 edit_file，不要用它覆盖已有文件。仅允许写入 voice_service/、anki_addon/、scripts/ 目录；测试目录只读。",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -311,6 +392,22 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                     "content": {"type": "string", "description": "完整文件内容"},
                 },
                 "required": ["path", "content"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "edit_file",
+            "description": "修改已有文件：把 old_text 替换为 new_text（局部编辑的首选工具）。old_text 必须在文件里唯一匹配（含完整缩进与换行）；不唯一或匹配不到会报错，此时补充上下文行重试。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "相对项目根的文件路径"},
+                    "old_text": {"type": "string", "description": "要被替换的原文片段（必须与文件内容完全一致且唯一）"},
+                    "new_text": {"type": "string", "description": "替换后的新文本"},
+                },
+                "required": ["path", "old_text", "new_text"],
             },
         },
     },
