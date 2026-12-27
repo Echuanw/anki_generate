@@ -39,9 +39,9 @@ log = logging.getLogger("anki_voice.controller")
 DEFAULT_ADDON_CONFIG: dict = {
     "service_url": "http://127.0.0.1:18765",
     "hotkey": "V",
-    "request_timeout": 120,
+    "request_timeout": 420,
     "auto_click_rating": False,
-    "max_record_seconds": 60,
+    "max_record_seconds": 300,
     "save_history": False,
 }
 
@@ -446,7 +446,7 @@ class TaskManager:
         on_update=None,
         on_auth_failed=None,
         run_async: bool = True,
-        max_seconds: float = 60,
+        max_seconds: float = 300,
         id_factory=None,
     ):
         self.client = client

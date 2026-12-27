@@ -27,7 +27,7 @@
       方法：get(guid, ord_) -> dict | None；set_pending(guid, ord_)；set_ready(guid, ord_, result)；
            set_failed(guid, ord_, code, message)；is_active(guid, ord_) -> bool（pending/ready 为 True，failed/无 为 False）；
            remove(guid, ord_) -> bool；clear()。
-    - class TaskManager(client, store=None, on_update=None, on_auth_failed=None, run_async=True, max_seconds=60, id_factory=None)：
+    - class TaskManager(client, store=None, on_update=None, on_auth_failed=None, run_async=True, max_seconds=300, id_factory=None)：
         * start_recording(guid, ord_, max_seconds=None) -> True：
             生成 request_id（id_factory，默认 uuid4 hex）并记为该卡当前请求；清掉该卡旧缓存；
             异步调用 client.start_recording(rid, ms)：返回后回调 on_update(guid, ord_, "recorded", {"request_id": rid})；

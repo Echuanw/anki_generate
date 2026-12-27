@@ -413,7 +413,7 @@ def test_start_card_recording_starts_recording_via_task_manager():
     card = _fake_card()
     ok = controller.start_card_recording(card, task_manager=tm)
     assert ok is True
-    assert fake.start_calls == [("rid-x", 60)], "开启录音应带 request_id 与默认最长时长"
+    assert fake.start_calls == [("rid-x", 300)], "开启录音应带 request_id 与默认最长时长"
     assert store.get("guid-x", 0) is None, "仅录音不提交时不应写入判分缓存"
     assert fake.submit_calls == [], "未确认前不得调用提交接口"
     controller.set_task_manager(None)
@@ -429,7 +429,7 @@ def test_front_toggle_records_then_stop_enters_confirming_not_submitted():
     try:
         handled, res = controller.handle_js_message((False, None), "av:front_toggle", _Ctx(_fake_card()))
         assert handled is True and controller.get_front_state() == "recording"
-        assert tm.start_records == [("guid-x", 0, 60)]
+        assert tm.start_records == [("guid-x", 0, 300)]
         assert tm.submits == [], "开始录音不应提交判分"
 
         handled, res = controller.handle_js_message((False, None), "av:front_toggle", _Ctx(_fake_card()))

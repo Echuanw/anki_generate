@@ -217,7 +217,7 @@ def test_record_and_evaluate_default_max_seconds_from_config():
         "/record_and_evaluate", json={"front_html": FRONT_2, "back_html": BACK_2}
     )
     assert resp.status_code == 200
-    assert rec_calls == [60]
+    assert rec_calls == [300]
 
 
 def test_record_and_evaluate_auth_failed_returns_401_and_skips_llm():
@@ -450,7 +450,7 @@ def test_staged_record_start_default_max_seconds_from_config():
     )
     r = client.post("/record_start", json={"request_id": "rid-def"})
     assert r.status_code == 200
-    assert rec_calls == [60]
+    assert rec_calls == [300]
 
 
 def test_staged_record_start_recorder_failure_returns_503():

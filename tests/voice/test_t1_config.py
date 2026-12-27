@@ -48,11 +48,11 @@ def _base_cfg() -> dict:
         "listen_host": "127.0.0.1",
         "listen_port": 18765,
         "microphone_device": None,
-        "max_record_seconds": 60,
+        "max_record_seconds": 300,
         "silence_stop_seconds": 2.0,
         "llm_base_url": "http://127.0.0.1:8080/v1",
         "llm_model": "qwen4-35b-a3b-abliterated-iq3_xxs",
-        "llm_timeout": 60,
+        "llm_timeout": 120,
         "llm_api_key": "",
     }
 
@@ -62,6 +62,8 @@ def test_example_file_exists_and_is_valid_json():
     data = json.loads(EXAMPLE.read_text(encoding="utf-8"))
     assert REQUIRED_KEYS.issubset(data.keys())
     assert data["evoice_password"] == "", "示例配置口令必须为空占位，不得写入真实口令"
+    assert data["max_record_seconds"] == 300, "录音时长目标为 5 分钟（300 秒）"
+    assert data["llm_timeout"] == 120, "判分/合并大模型超时按 120 秒配置"
 
 
 def test_load_example_returns_expected_defaults():
@@ -70,12 +72,12 @@ def test_load_example_returns_expected_defaults():
     assert cfg["listen_host"] == "127.0.0.1"
     assert cfg["listen_port"] == 18765
     assert cfg["llm_base_url"] == "http://127.0.0.1:8080/v1"
-    assert cfg["max_record_seconds"] == 60
+    assert cfg["max_record_seconds"] == 300
     assert cfg["evoice_password"] == ""
     assert cfg["microphone_device"] is None
     assert cfg["llm_model"] == "qwen4-35b-a3b-abliterated-iq3_xxs"
     assert 1 <= float(cfg["silence_stop_seconds"]) <= 10
-    assert float(cfg["llm_timeout"]) >= 10
+    assert cfg["llm_timeout"] == 120
 
 
 def test_default_config_has_required_keys_and_no_password():

@@ -42,14 +42,16 @@ def test_config_json_exists_and_defaults():
     assert str(cfg["hotkey"]).lower() == "v"
     assert cfg["auto_click_rating"] is False, "评分按钮自动代点默认必须关闭"
     assert cfg["save_history"] is False, "结果留存默认必须关闭"
-    assert int(cfg["request_timeout"]) >= 30
-    assert int(cfg["max_record_seconds"]) == 60
+    assert int(cfg["request_timeout"]) == 420, "等待录音+转写合并+判分，请求超时须放宽到 420 秒"
+    assert int(cfg["max_record_seconds"]) == 300, "录音时长上限为 5 分钟（300 秒）"
 
 
 def test_default_addon_config_and_merge(tmp_path):
     controller = _import_controller()
     d = controller.DEFAULT_ADDON_CONFIG
     assert d["service_url"] == "http://127.0.0.1:18765"
+    assert d["request_timeout"] == 420
+    assert d["max_record_seconds"] == 300
     assert d["auto_click_rating"] is False
     assert d["save_history"] is False
 
