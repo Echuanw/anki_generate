@@ -702,18 +702,18 @@ def build_specs() -> list[ServiceSpec]:
             probe_kind="evoice",
             url="http://127.0.0.1:18000/",
         ),
-        ServiceSpec(
-            key="voice_service",
-            name="Anki 集成服务",
-            addr="127.0.0.1:18765",
-            port=18765,
-            cmd=[str(VOICE_PY), "-m", "voice_service.server"],
-            cwd=ROOT,
-            log_name="voice_service.log",
-            env_extra={"PYTHONPATH": str(ROOT / "src")},
-            probe_kind="voice",
-            url="http://127.0.0.1:18765/health",
-        ),
+        # ServiceSpec(
+        #     key="voice_service",
+        #     name="Anki 集成服务",
+        #     addr="127.0.0.1:18765",
+        #     port=18765,
+        #     cmd=[str(VOICE_PY), "-m", "voice_service.server"],
+        #     cwd=ROOT,
+        #     log_name="voice_service.log",
+        #     env_extra={"PYTHONPATH": str(ROOT / "src")},
+        #     probe_kind="voice",
+        #     url="http://127.0.0.1:18765/health",
+        # ),
     ]
 
 
