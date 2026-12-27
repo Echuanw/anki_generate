@@ -102,7 +102,7 @@ class Config:
 
     @classmethod
     def load(cls, root: Path) -> "Config":
-        data = yaml.safe_load((root / "config.yaml").read_text(encoding="utf-8")) or {}
+        data = yaml.safe_load((root / "config" / "config-anki-generate.yaml").read_text(encoding="utf-8")) or {}
         common = dict(
             root=root,
             output_dir=root / data.get("output_dir", "output"),
@@ -129,7 +129,7 @@ class Config:
                 "first_row_whitelist": data.get("first_column_whitelist") or [],
             }]
         if not isinstance(raw, list) or not raw:
-            raise ConfigError("config.yaml 的 sources 必须是非空列表")
+            raise ConfigError("config/config-anki-generate.yaml 的 sources 必须是非空列表")
         items = [_build_source(s, common) for s in raw]
         _validate(items)
         return replace(items[0], sources=items)

@@ -30,7 +30,7 @@
               未匹配（尚未开始/已结束）→ 登记提前停止（stopped=False），同 id 的 /record_and_evaluate 一进入录音即生效；
               幂等，重复调用不报错；录音结束时清理登记。
   - main()：读取本地配置（load_config()），启动 uvicorn，监听 config["listen_host"]:config["listen_port"]（仅本机回环）。
-  - 模块导入时不得加载配置（不能因缺 config.json 而导入失败）；直接 `python -m voice_service.server` 启动。
+  - 模块导入时不得加载配置（不能因缺 config-voice.json 而导入失败）；直接 `python -m voice_service.server` 启动。
 """
 from __future__ import annotations
 
@@ -565,6 +565,6 @@ def test_staged_record_discard_while_recording_stops_and_drops():
 
 
 def test_module_import_does_not_require_config_file():
-    # server 模块已在测试顶部导入成功即证明不在导入期加载 config.json
+    # server 模块已在测试顶部导入成功即证明不在导入期加载 config-voice.json
     assert hasattr(server, "create_app")
     assert callable(getattr(server, "main", None))

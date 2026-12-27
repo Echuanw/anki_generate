@@ -4,9 +4,9 @@
 契约：
   - DEFAULT_CONFIG: dict          默认配置
   - load_config(path=None) -> dict
-        path 为 None 时读取默认 voice_service/config.json；
+        path 为 None 时读取默认 config/config-voice.json（项目根 config 目录）；
         path 指向 example 时返回与默认值一致的配置；
-        文件缺失抛 FileNotFoundError，报错信息必须提示如何修复（提及 config.example.json）；
+        文件缺失抛 FileNotFoundError，报错信息必须提示如何修复（提及 config-voice.example.json）；
         读取后与 DEFAULT_CONFIG 合并（文件里的字段覆盖默认值）。
   - validate_config(cfg) -> dict   校验失败抛 ValueError；通过则返回 cfg。
       校验项：listen_host 仅允许 127.0.0.1 / localhost / ::1；listen_port 为 1..65535 的 int；
@@ -24,7 +24,8 @@ from voice_service import config as cfgmod
 
 ROOT = Path(__file__).resolve().parents[2]
 VOICE_DIR = ROOT / "src" / "voice_service"
-EXAMPLE = VOICE_DIR / "config.example.json"
+CONFIG_DIR = ROOT / "config"
+EXAMPLE = CONFIG_DIR / "config-voice.example.json"
 
 REQUIRED_KEYS = {
     "evoice_url",
@@ -58,7 +59,7 @@ def _base_cfg() -> dict:
 
 
 def test_example_file_exists_and_is_valid_json():
-    assert EXAMPLE.is_file(), "voice_service/config.example.json 必须存在"
+    assert EXAMPLE.is_file(), "config/config-voice.example.json 必须存在"
     data = json.loads(EXAMPLE.read_text(encoding="utf-8"))
     assert REQUIRED_KEYS.issubset(data.keys())
     assert data["evoice_password"] == "", "示例配置口令必须为空占位，不得写入真实口令"
@@ -100,7 +101,7 @@ def test_missing_config_file_raises_helpful_error(tmp_path):
     with pytest.raises(FileNotFoundError) as ei:
         cfgmod.load_config(missing)
     msg = str(ei.value)
-    assert "config.example.json" in msg, "报错信息应提示参考 config.example.json 创建本地配置"
+    assert "config-voice.example.json" in msg, "报错信息应提示参考 config-voice.example.json 创建本地配置"
 
 
 @pytest.mark.parametrize(

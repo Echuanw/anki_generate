@@ -47,7 +47,7 @@ def check(name: str, cond: bool, detail: str = "") -> None:
 
 
 def real_cfg() -> dict:
-    cfg = cfgmod.load_config(ROOT / "src" / "voice_service" / "config.json")
+    cfg = cfgmod.load_config(ROOT / "config" / "config-voice.json")
     return dict(cfg)
 
 
@@ -141,9 +141,9 @@ def main() -> int:
     check("服务 /health 真实依赖在线", h.get("status") == "ok" and h.get("evoice") == "ok" and h.get("llm") == "ok", str(h))
 
     # ---- 12. 零卡片改动（git diff 对照基线） ----
-    # 卡片生成相关路径仅限 build.py / config.yaml / src/anki_generate / templates / .state
+    # 卡片生成相关路径仅限 build.py / config/config-anki-generate.yaml / src/anki_generate / templates / .state
     # （src/ 下另有 voice_service、anki_addon 等语音判题代码，不属于卡片生成）
-    card_paths = ["build.py", "config.yaml", "src/anki_generate", "templates", ".state"]
+    card_paths = ["build.py", "config/config-anki-generate.yaml", "src/anki_generate", "templates", ".state"]
     commit_range = f"{BASELINE}..HEAD"
     out = subprocess.run(
         ["git", "diff", "--name-only", commit_range, "--", *card_paths],
@@ -155,7 +155,7 @@ def main() -> int:
         cwd=str(ROOT), capture_output=True, text=True,
     )
     dirty = [x for x in status.stdout.splitlines() if x.strip()]
-    check("零卡片改动（build.py/config.yaml/src/templates/.state 无变更）", not changed and not dirty,
+    check("零卡片改动（build.py/config-anki-generate.yaml/src/templates/.state 无变更）", not changed and not dirty,
           f"committed={changed} dirty={dirty}")
 
     failed = [r for r in results if not r[1]]

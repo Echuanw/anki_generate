@@ -20,7 +20,7 @@ docs/语音判题/语音判题-架构设计.md 第 6.4、8 节）：
     - evoice_client: 需有 .transcribe(wav_bytes) -> str；默认 evoice_client.create_client(cfg)；
     - llm_call: 透传给 evaluator.evaluate_card / chunking.merge_transcripts 的 llm_call。
 
-模块导入时不加载配置文件（缺 config.json 也能 import）；
+模块导入时不加载配置文件（缺 config-voice.json 也能 import）；
 `python -m voice_service.server` 启动时读取本地配置并监听 listen_host:listen_port。
 """
 from __future__ import annotations

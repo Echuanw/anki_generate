@@ -1,6 +1,6 @@
 """命令行入口：uv run python build.py --help
 
-多卡片源：config.yaml 的 sources 是 List，每个节点独立决定源目录、命名规则、
+多卡片源：config/config-anki-generate.yaml 的 sources 是 List，每个节点独立决定源目录、命名规则、
 笔记类型与命名空间；逐源、逐文档处理，任一环节报错只影响该文档。
 """
 
@@ -108,7 +108,7 @@ def _result(file: str, status: str, **kw) -> dict:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="按章节把各卡片源的考点 MD 生成 Anki apkg")
     ap.add_argument("--chapter", help="章节过滤，如 第六章 / 06 / 项目管理概论")
-    ap.add_argument("--source", help="只处理指定卡片源（config.yaml sources 节点的 name）")
+    ap.add_argument("--source", help="只处理指定卡片源（config/config-anki-generate.yaml sources 节点的 name）")
     ap.add_argument("--all", action="store_true", help="处理全部章节（默认）")
     ap.add_argument("--dry-run", action="store_true", help="只出报告，不写 apkg、不提交快照")
     ap.add_argument("--full", action="store_true", help="忽略 mtime 判定，强制重算所有章节（包默认即全量）")
@@ -157,7 +157,7 @@ def main(argv: list[str] | None = None) -> int:
         if not scfg.enabled:
             source_lines.append(f"[跳过·未启用] {label}")
             print(
-                f"[跳过] 卡片源「{scfg.name}」未启用（config.yaml enabled: false）",
+                f"[跳过] 卡片源「{scfg.name}」未启用（config/config-anki-generate.yaml enabled: false）",
                 file=sys.stderr,
             )
             continue
@@ -221,7 +221,7 @@ def main(argv: list[str] | None = None) -> int:
         ))
 
     if not metas and not results:
-        print("[错误] 没有可处理的文档，请检查 config.yaml 的 sources、目录与 --chapter 过滤条件。", file=sys.stderr)
+        print("[错误] 没有可处理的文档，请检查 config/config-anki-generate.yaml 的 sources、目录与 --chapter 过滤条件。", file=sys.stderr)
         for line in source_lines:
             print(f"  {line}", file=sys.stderr)
         return 1
@@ -251,7 +251,7 @@ def main(argv: list[str] | None = None) -> int:
             elif cfg.mtime_guard:
                 st = SourceStatus("forced", "强制重算（--force / --full 忽略内容指纹判定）")
             else:
-                st = SourceStatus("forced", "源文件判定已在 config.yaml 中关闭")
+                st = SourceStatus("forced", "源文件判定已在 config/config-anki-generate.yaml 中关闭")
             if st.state == "unchanged":
                 old = chap_out / meta.out_name
                 old_delete = out_dir / meta.delete_rel

@@ -5,7 +5,7 @@
         addons21\\anki_voice → 项目 src\\anki_addon 目录；
         幂等：目标已存在时不重复创建、不报错退出；不使用需管理员的方式（mklink /D 需要管理员，/J 不需要）。
   - scripts/start_service.bat：启动本地判分服务（127.0.0.1:18765）
-        * 若 src/voice_service/config.json 不存在：从 config.example.json 复制一份并提示用户填写口令（★绝不能覆盖已存在的 config.json）；
+        * 若 config/config-voice.json 不存在：从 config-voice.example.json 复制一份并提示用户填写口令（★绝不能覆盖已存在的 config-voice.json）；
         * 探测 evoice（18000）与本地模型（8080）是否在线并打印提示（探测需绕过系统代理，如 curl --noproxy "*"）；
         * 用项目根 .venv-voice\\Scripts\\python.exe、PYTHONPATH=src 启动 voice_service.server（后台窗口或独立窗口），并轮询 /health 报告启动结果。
   - scripts/stop_service.bat：停止占用 18765 端口的服务进程（仅限监听该端口的 PID），不误杀其它进程。
@@ -102,16 +102,16 @@ def test_start_service_bat_contract():
 def test_start_service_bat_never_overwrites_existing_config():
     t = _text("start_service.bat")
     low = t.lower()
-    assert "config.example.json" in low and "config.json" in low
+    assert "config-voice.example.json" in low and "config-voice.json" in low
     # 复制示例配置必须带存在性判断，禁止无条件 copy/覆盖
-    guarded = re.search(r"if\s+not\s+exist\s+[^\r\n]*config\.json", low)
-    assert guarded is not None, "创建 config.json 必须先 if not exist 判断，绝不覆盖已有配置"
+    guarded = re.search(r"if\s+not\s+exist\s+[^\r\n]*config-voice\.json", low)
+    assert guarded is not None, "创建 config-voice.json 必须先 if not exist 判断，绝不覆盖已有配置"
     lines = t.splitlines()
     for idx, line in enumerate(lines):
         s = line.strip().lower()
-        if "copy" in s and "config.example.json" in s:
+        if "copy" in s and "config-voice.example.json" in s:
             window = "\n".join(lines[max(0, idx - 4) : idx + 1]).lower()
-            assert "if not exist" in window and "config.json" in window, (
+            assert "if not exist" in window and "config-voice.json" in window, (
                 f"复制配置行不在 if not exist 保护块内: {line}"
             )
     assert "pause" in low or "exit /b" in low
@@ -120,11 +120,11 @@ def test_start_service_bat_never_overwrites_existing_config():
 def test_start_service_bat_stops_after_generating_config():
     lines = _text("start_service.bat").splitlines()
     for idx, line in enumerate(lines):
-        if "copy" in line.lower() and "config.example.json" in line.lower():
+        if "copy" in line.lower() and "config-voice.example.json" in line.lower():
             window = "\n".join(lines[idx : idx + 6]).lower()
             assert "exit /b 1" in window, "生成示例配置后应提示填写口令并退出（exit /b 1），不得带空配置继续启动"
             return
-    raise AssertionError("未找到复制 config.example.json 的行")
+    raise AssertionError("未找到复制 config-voice.example.json 的行")
 
 
 def test_batch_echo_lines_do_not_leak_redirection():

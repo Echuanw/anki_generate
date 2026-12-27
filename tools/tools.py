@@ -4,7 +4,7 @@
 约束：
   - 文件工具仅允许操作项目根目录内路径；
   - 写入/删除仅允许白名单目录（src/voice_service、src/anki_addon、scripts），
-    且禁止触碰 src/voice_service/config.json（本地真实口令配置，只读）；
+    且禁止触碰 config/config-voice.json（本地真实口令配置，只读）；
   - run_cmd 拦截危险命令，单次命令超时，输出做编码兼容（UTF-8 优先、GBK 回退）；
   - 所有工具调用写入 logs 供审计。
 """
@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parent.parent
 # 允许写入/删除的相对路径前缀（白名单，相对项目根，统一小写）
 WRITE_PREFIXES = ("src/voice_service", "src/anki_addon", "scripts")
 # 即使在白名单目录内也禁止写入的路径前缀（相对项目根，统一小写比较）
-READONLY_PREFIXES = ("src/voice_service/config.json",)
+READONLY_PREFIXES = ("config/config-voice.json",)
 
 MAX_OUTPUT_CHARS = 14000
 DEFAULT_CMD_TIMEOUT = 300

@@ -12,13 +12,13 @@ for %%I in ("%~dp0..") do set "ROOT=%%~fI"
 cd /d "%ROOT%"
 
 rem ---- 1) 配置文件不存在时从示例创建并提示填写口令 ----
-if not exist "src\voice_service\config.json" (
-    if not exist "src\voice_service\config.example.json" (
-        echo [错误] 缺少 src\voice_service\config.example.json，无法生成配置。
+if not exist "config\config-voice.json" (
+    if not exist "config\config-voice.example.json" (
+        echo [错误] 缺少 config\config-voice.example.json，无法生成配置。
         exit /b 1
     )
-    copy "src\voice_service\config.example.json" "src\voice_service\config.json" >nul
-    echo 已从示例创建 src\voice_service\config.json
+    copy "config\config-voice.example.json" "config\config-voice.json" >nul
+    echo 已从示例创建 config\config-voice.json
     echo 请打开该文件填写 evoice 密码后重新运行本脚本。
     exit /b 1
 )

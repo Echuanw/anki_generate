@@ -8,7 +8,7 @@ rem  Args are forwarded to build.py; after the run it opens report_all.txt only.
 rem  apkg files are NOT opened automatically: import them manually in Anki,
 rem  one batch at a time, to avoid multiple import dialogs / errors when
 rem  several chapters update together. The build stops right after packaging.
-rem  Card sources are configured in config.yaml under sources (one node per subject).
+rem  Card sources are configured in config/config-anki-generate.yaml under sources (one node per subject).
 rem  Scheduled tasks: ANKI_AUTO=1 skips opening the report and exits immediately.
 rem  The window closes automatically 2 seconds after the run ends.
 rem  Snapshot is committed directly into snapshot.json after generation;
@@ -51,7 +51,7 @@ if "%RC%"=="0" (
   echo              失败文档未生成 apkg、未写快照，其他文档不受影响。
 ) else (
   echo        结果: 运行未成功，请检查上方输出；将要打开的可能是上一次的报告。
-  echo              常见原因: config.yaml 的 sources 配置冲突、源目录不存在、--source 未命中。
+  echo              常见原因: config/config-anki-generate.yaml 的 sources 配置冲突、源目录不存在、--source 未命中。
 )
 
 if not exist "%REPORT%" (

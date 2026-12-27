@@ -13,8 +13,8 @@ import json
 from pathlib import Path
 from typing import Any, Optional, Union
 
-# 默认配置文件路径：相对本模块所在目录，不依赖当前工作目录。
-DEFAULT_CONFIG_PATH = Path(__file__).resolve().parent / "config.json"
+# 默认配置文件路径：项目根 config/config-voice.json（相对本模块定位，不依赖当前工作目录）。
+DEFAULT_CONFIG_PATH = Path(__file__).resolve().parents[2] / "config" / "config-voice.json"
 
 _ALLOWED_LISTEN_HOSTS = {"127.0.0.1", "localhost", "::1"}
 
@@ -79,16 +79,16 @@ def validate_config(cfg: dict) -> dict:
 def load_config(path: Optional[Union[str, Path]] = None) -> dict:
     """读取配置文件并与 DEFAULT_CONFIG 合并（文件字段覆盖默认值），随后校验。
 
-    path 为 None 时读取 src/voice_service/config.json（相对本模块目录）。
+    path 为 None 时读取项目根 config/config-voice.json。
     文件不存在时抛 FileNotFoundError，并提示如何修复；
     JSON 解析失败时抛 ValueError。
     """
-    cfg_path = Path(__file__).resolve().parent / "config.json" if path is None else Path(path)
+    cfg_path = DEFAULT_CONFIG_PATH if path is None else Path(path)
 
     if not cfg_path.is_file():
         raise FileNotFoundError(
             f"配置文件不存在：{cfg_path}。"
-            "修复方法：复制 src/voice_service/config.example.json 为 src/voice_service/config.json，"
+            "修复方法：复制 config/config-voice.example.json 为 config/config-voice.json，"
             "并在其中填写 evoice 口令（evoice_password）等字段。"
         )
 

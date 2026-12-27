@@ -163,7 +163,7 @@ def build_summary(
     lines = [
         "=== 本次运行汇总 ===",
         f"时间：{datetime.now().astimezone().strftime('%Y-%m-%d %H:%M:%S')}",
-        f"卡片源：{len(cfg.sources) if cfg.sources else 1} 个（config.yaml sources）",
+        f"卡片源：{len(cfg.sources) if cfg.sources else 1} 个（config/config-anki-generate.yaml sources）",
         f"模式：{mode_note}",
         f"候选文档：{len(results)}",
         "  ".join(f"{STATUS_LABEL.get(k, k)} {v}" for k, v in counts.items() if v),
