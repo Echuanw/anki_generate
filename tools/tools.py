@@ -140,7 +140,18 @@ def write_file(path: str, content: str) -> str:
     p = _norm(path)
     _check_writable(p)
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(content, encoding="utf-8", newline="\n")
+    text = content.replace("\r\n", "\n")
+    if p.suffix.lower() in (".bat", ".cmd"):
+        # Windows 批处理：CRLF 行尾 + GBK(cp936) 编码（含中文时 cmd 原生可正确解析，
+        # 避免 UTF-8 + chcp 65001 在某些场景下 cmd 读取错位）；沙箱自动转换，模型无需关心编码。
+        text = text.replace("\n", "\r\n")
+        try:
+            data = text.encode("gbk")
+        except UnicodeEncodeError as exc:
+            raise ToolError(f"批处理脚本只能使用 GBK 可编码的字符: {exc}")
+        p.write_bytes(data)
+        return f"[write_file] 已写入 {_rel(p)}（{len(content)} 字符，GBK+CRLF）"
+    p.write_bytes(text.encode("utf-8"))
     return f"[write_file] 已写入 {_rel(p)}（{len(content)} 字符）"
 
 
