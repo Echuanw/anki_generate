@@ -31,7 +31,7 @@
 
 | 脚本 | 做什么 | 何时用 | 幂等 |
 |---|---|---|---|
-| `install_addon.bat` | 在 `%APPDATA%\Anki2\addons21\anki_voice` 建 **Junction（目录联接）**指向项目的 `src\anki_addon`。不是复制文件，改代码后重启 Anki 即生效。目标已存在则提示并跳过。 | **只需跑一次**（首次部署 / 项目目录搬家后重建）。 | 是 |
+| `install_addon.bat` | ① 校验本地运行环境：检查 `uv` 是否可用、`.venv-voice` 是否存在（缺则 `uv venv --python 3.12` 创建）、`src\voice_service\requirements.txt` 依赖是否齐全（缺则 `uv pip install` 安装并复验），失败给出明确报错；② 在 `%APPDATA%\Anki2\addons21\anki_voice` 建 **Junction（目录联接）**指向项目的 `src\anki_addon`（不是复制文件，改代码后重启 Anki 即生效；目标已存在则跳过）。 | **首次部署 / 换机部署 / 项目目录搬家后**跑一次（已装环境时重复运行也安全）。 | 是 |
 | `start_service.bat` | ① 缺 `src\voice_service\config.json` 时从 `config.example.json` 复制并提示填写后退出；② 探测 evoice（18000）与本地模型（8080）是否在线并提示；③ 最小化窗口启动 `python -m voice_service.server`，轮询 `/health`（最多 10 次）。 | **每次用语音判题前**双击，看到「服务已就绪: http://127.0.0.1:18765」即可。 | 是（已启动时端口占用会由新进程报错，先停旧的） |
 | `stop_service.bat` | 按端口 18765 找 LISTENING 的 PID，`Stop-Process -Force` 终止；找不到则提示未运行并正常退出。 | 不想去任务栏找服务窗口、或**脚本化/验收**需要确保服务已停止时。 | 是 |
 
@@ -40,13 +40,13 @@
 
 > 两个小坑：
 > - 本机若设置了 `HTTP_PROXY/HTTPS_PROXY`，访问 `127.0.0.1` 需绕过代理（脚本里 curl 已带 `--noproxy "*"`，服务与插件代码里已设 `Session.trust_env=False`）。
-> - `.bat` 文件必须是 **GBK 编码 + CRLF 行尾**，`echo` 中的 `->` 要写成 `-^>`。
+> - `.bat` 文件必须是 **GBK 编码 + CRLF 行尾**，`echo` 中的 `->` 要写成 `-^>`（不要用 UTF-8 + `chcp 65001`：cmd 在脚本中途切代码页会按旧代码页算字节偏移，中文注释可能被截断成命令执行）。`tools/tools.py` 的沙箱 `write_file`/`edit_file` 写 `.bat` 时会自动转 GBK+CRLF。
 
 ---
 
 ## 3. 日常使用步骤（SOP）
 
-1. **首次部署**：双击 `scripts\install_addon.bat`（建 Junction，提示「已在 addons21 生效」）。
+1. **首次部署**：双击 `scripts\install_addon.bat`（自动校验并补齐 `uv` / `.venv-voice` / 依赖包，再建 Junction，提示「已在 addons21 生效」）。
 2. **确认依赖在线**（可缺，缺了有降级/提示）：
    - evoice 语音识别服务 `127.0.0.1:18000`（必须，否则转写失败）；
    - 本地大模型 `127.0.0.1:8080`（可选，不在线时自动降级，只用确定性层判分）。
@@ -84,7 +84,7 @@ tools\               执行宿主与验收脚本（acceptance_t13.py 等）
 .venv-voice\         服务专用虚拟环境（Python 3.12，不入库）
 ```
 
-- 虚拟环境用 `uv venv --python 3.12 .venv-voice` 创建，依赖见 `src\voice_service\requirements.txt`。
+- 虚拟环境用 `uv venv --python 3.12 .venv-voice` 创建，依赖见 `src\voice_service\requirements.txt`；`scripts\install_addon.bat` 会自动完成这两步（需本机已装 `uv`，并可用 Python 3.12）。
 - 本次语音判题的完整需求/设计/开发计划见 `docs\语音判题\` 目录（架构设计、01–06 文档）。
 
 ### 4.2 `src\voice_service\config.json` 的关键项

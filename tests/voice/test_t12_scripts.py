@@ -50,6 +50,19 @@ def test_script_files_exist_and_encoding_ok():
         assert "chcp 65001" not in text.lower(), "GBK 批处理里不要切 65001 代码页"
 
 
+def test_install_addon_bat_env_checks():
+    """部署脚本须校验本地环境：uv、.venv-voice、requirements 依赖，缺失时自动创建/安装。"""
+    t = _text("install_addon.bat")
+    low = t.lower()
+    assert "where uv" in low or "uv.exe" in low, "需检查 uv 是否可用"
+    assert "venv --python 3.12" in low, "缺少虚拟环境时需用 uv venv --python 3.12 创建"
+    assert ".venv-voice" in low, "需检查项目根 .venv-voice 虚拟环境"
+    assert "requirements.txt" in low, "需对照 src\\voice_service\\requirements.txt 检查依赖"
+    assert "pip install" in low, "依赖缺失时需用 uv pip install 安装"
+    assert "importlib" in low or "find_spec" in low or "import " in low, "需逐包校验依赖是否可导入"
+    assert "exit /b 1" in low, "环境检查失败需返回非零退出码"
+
+
 def test_install_addon_bat_junction_contract():
     t = _text("install_addon.bat")
     low = t.lower()
