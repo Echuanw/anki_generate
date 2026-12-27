@@ -42,6 +42,9 @@ _LOADING_LABELS = {
     "scoring": "打分中…",
 }
 
+# 逐行 append 时间线中的真实阶段顺序（checking 为瞬时占位，不进时间线）。
+_TIMELINE_STAGES = ("starting_model", "transcribing", "scoring")
+
 # 建议评分按钮名（suggested_button → 中文按钮名）。
 _BUTTON_LABELS = {"again": "重来", "good": "良好", "easy": "容易"}
 
@@ -78,10 +81,14 @@ def render_back_state(
     elapsed: float = 0.0,
     result: dict | None = None,
     error: str = "",
+    *,
+    rows: list[dict] | None = None,
+    progress: tuple[int, int] | None = None,
 ) -> dict:
     """渲染反面状态，键严格为 state / text / spinner / led / html。
 
     result / degraded 需要 result dict；非法 state 抛 ValueError。
+    rows / progress 仅作用于加载态的逐行时间线渲染，见 render_box_html。
     """
     state = _check_state(state)
     timer = format_timer(elapsed)
@@ -89,54 +96,155 @@ def render_back_state(
     if state == "checking":
         text = "检查结果…"
         return {"state": state, "text": text, "spinner": True, "led": "blue",
-                "html": render_box_html(state, elapsed, result, error)}
+                "html": render_box_html(state, elapsed, result, error,
+                                        rows=rows, progress=progress)}
     if state == "starting_model":
         text = f"启动转写模型中… {timer}"
         return {"state": state, "text": text, "spinner": True, "led": "blue",
-                "html": render_box_html(state, elapsed, result, error)}
+                "html": render_box_html(state, elapsed, result, error,
+                                        rows=rows, progress=progress)}
     if state == "transcribing":
         text = f"转写中… {timer}"
         return {"state": state, "text": text, "spinner": True, "led": "blue",
-                "html": render_box_html(state, elapsed, result, error)}
+                "html": render_box_html(state, elapsed, result, error,
+                                        rows=rows, progress=progress)}
     if state == "scoring":
         text = f"打分中… {timer}"
         return {"state": state, "text": text, "spinner": True, "led": "blue",
-                "html": render_box_html(state, elapsed, result, error)}
+                "html": render_box_html(state, elapsed, result, error,
+                                        rows=rows, progress=progress)}
     if state == "result":
         return {"state": state, "text": "判分完成", "spinner": False, "led": "green",
-                "html": render_box_html(state, elapsed, result, error)}
+                "html": render_box_html(state, elapsed, result, error,
+                                        rows=rows, progress=progress)}
     if state == "degraded":
         return {"state": state, "text": "LLM 不可用，已降级", "spinner": False, "led": "green",
-                "html": render_box_html(state, elapsed, result, error)}
+                "html": render_box_html(state, elapsed, result, error,
+                                        rows=rows, progress=progress)}
     if state == "no_record":
         return {"state": state, "text": _NO_RECORD_TEXT, "spinner": False, "led": "gray",
-                "html": render_box_html(state, elapsed, result, error)}
+                "html": render_box_html(state, elapsed, result, error,
+                                        rows=rows, progress=progress)}
     # error
     text = _error_text(error)
     return {"state": state, "text": text, "spinner": False, "led": "red",
-            "html": render_box_html(state, elapsed, result, error)}
+            "html": render_box_html(state, elapsed, result, error,
+                                    rows=rows, progress=progress)}
 
 
-def _loading_inner_html(state: str, elapsed: float) -> str:
-    """加载态内部 HTML：spinner + 阶段文案（+ 计时 span，checking 不显示计时）。
+def _progress_html(done_chunks, total_chunks) -> str:
+    """分片进度 span `(x/x)`；仅当 totals 为正整数且 0<=done<=total 时展示。"""
+    try:
+        done = int(done_chunks)
+        total = int(total_chunks)
+    except (TypeError, ValueError):
+        return ""
+    if total <= 0 or done < 0 or done > total:
+        return ""
+    return f'<span class="av-stage-progress">({done}/{total})</span>'
 
-    计时放进独立的 `.av-stage-timer`（带 data-elapsed 起始秒数），由注入的
-    `build_back_tick_script()` 每 250ms 刷新 mm:ss；避免整段文案无法单独更新。
+
+def _render_stage_row(row: dict) -> str:
+    """渲染时间线中的一行：已完成 ✓ + 静态耗时；进行中 spinner + 可刷新计时 + 分片进度。
+
+    - 已完成行（done=True）：`.av-stage-row.done`，用绿色 ✓ 取代 spinner，
+      耗时为固定文本（不再刷新），转写行带最终 `(x/x)`；
+    - 进行中行（done=False）：`.av-stage-row.active`，带 spinner 与
+      `.av-stage-timer`（data-elapsed 起始秒数），由 build_back_tick_script 每 250ms 刷新；
+    - checking 瞬时占位态不显示计时。
     """
-    label = _LOADING_LABELS[state]
+    stage = row["stage"]
+    done = bool(row.get("done"))
+    label = _LOADING_LABELS[stage]
+    progress = _progress_html(row.get("done_chunks"), row.get("total_chunks"))
+    if done:
+        static_label = label.rstrip("…")
+        sec = row.get("elapsed")
+        try:
+            timer = " " + escape(format_timer(float(sec))) if sec is not None else ""
+        except (TypeError, ValueError):
+            timer = ""
+        return (
+            '<div class="av-stage-row done">'
+            '<span class="av-stage-check" aria-hidden="true">✓</span>'
+            f'<span class="av-stage-text">{escape(static_label)}{timer}{progress}</span>'
+            "</div>"
+        )
     timer_html = ""
-    if state != "checking":
-        sec = max(float(elapsed), 0.0)
+    if stage != "checking":
+        try:
+            sec = max(float(row.get("elapsed", 0.0)), 0.0)
+        except (TypeError, ValueError):
+            sec = 0.0
         timer_html = (
             ' <span class="av-stage-timer" data-elapsed="'
             + f'{sec:.3f}">{escape(format_timer(sec))}</span>'
         )
     return (
-        '<div class="av-loading">'
+        '<div class="av-stage-row active">'
         '<div class="av-spinner" aria-hidden="true"></div>'
-        f'<span class="av-stage-text">{escape(label)}{timer_html}</span>'
+        f'<span class="av-stage-text">{escape(label)}{timer_html}{progress}</span>'
         "</div>"
     )
+
+
+def _build_loading_rows(
+    state: str,
+    elapsed: float,
+    rows: list[dict] | None = None,
+    progress: tuple[int, int] | None = None,
+) -> list[dict]:
+    """构造加载态时间线行列表。
+
+    - rows 给定（controller 传入的真实阶段时间线）：逐行保留已完成阶段与当前进行中阶段，
+      并把分片进度 progress 挂到进行中的 transcribing 行；
+    - rows 缺省：回落单行渲染（仅当前 state 一行 active），完全兼容旧契约与既有测试。
+    """
+    if rows:
+        result: list[dict] = []
+        for raw in rows:
+            if not isinstance(raw, dict):
+                continue
+            st = raw.get("stage")
+            if st not in _LOADING_LABELS or st == "checking":
+                continue
+            item = {
+                "stage": st,
+                "done": bool(raw.get("done")),
+                "elapsed": raw.get("elapsed"),
+                "done_chunks": raw.get("done_chunks"),
+                "total_chunks": raw.get("total_chunks"),
+            }
+            if (
+                not item["done"]
+                and st == "transcribing"
+                and progress is not None
+                and len(progress) == 2
+            ):
+                item["done_chunks"], item["total_chunks"] = progress
+            result.append(item)
+        if result:
+            return result
+    row = {"stage": state, "done": False, "elapsed": elapsed}
+    if state == "transcribing" and progress is not None and len(progress) == 2:
+        row["done_chunks"], row["total_chunks"] = progress
+    return [row]
+
+
+def _loading_inner_html(
+    state: str,
+    elapsed: float,
+    rows: list[dict] | None = None,
+    progress: tuple[int, int] | None = None,
+) -> str:
+    """加载态内部 HTML：逐行 append 时间线（已完成行 ✓ + 耗时，进行中行 spinner + 计时 + 分片进度）。
+
+    计时放进独立的 `.av-stage-timer`（带 data-elapsed 起始秒数），由注入的
+    `build_back_tick_script()` 每 250ms 刷新当前进行中行的 mm:ss；已完成行的耗时为静态文本。
+    rows / progress 缺省时回落单行（仅当前阶段），兼容既有测试契约。
+    """
+    line_rows = _build_loading_rows(state, elapsed, rows=rows, progress=progress)
+    return '<div class="av-stages">' + "".join(_render_stage_row(r) for r in line_rows) + "</div>"
 
 
 def build_back_tick_script() -> str:
@@ -258,16 +366,21 @@ def render_box_html(
     elapsed: float = 0.0,
     result: dict | None = None,
     error: str = "",
+    *,
+    rows: list[dict] | None = None,
+    progress: tuple[int, int] | None = None,
 ) -> str:
     """渲染单一容器 #av-back-box 的完整 HTML。
 
     根元素唯一：`<div id="av-back-box" class="av-box" data-state="{state}">…</div>`；
     加载态与结果态共用同一容器，只替换内部内容；所有动态文本 html.escape 转义。
+    rows 为真实阶段时间线（已完成行 + 当前进行中行），progress=(已完成分片, 总分片)
+    挂到转写中行；两者缺省时回落单行渲染（兼容旧契约）。
     """
     state = _check_state(state)
 
     if state in LOADING_STATES:
-        inner = _loading_inner_html(state, elapsed)
+        inner = _loading_inner_html(state, elapsed, rows=rows, progress=progress)
     elif state in ("result", "degraded"):
         inner = _result_inner_html(result, degraded=(state == "degraded"))
     elif state == "no_record":
@@ -284,7 +397,9 @@ def resolve_display(entry: dict | None) -> tuple:
     """把 TaskStore 条目映射为 (state, result)。
 
     - None                          → ("no_record", None)（未录音：中性提示，不转圈）
-    - {"status": "pending"}         → ("starting_model", None)
+    - {"status": "pending", ...}    → 按 entry["stage"] 映射真实加载阶段：
+        stage ∈ {"starting_model", "transcribing", "scoring"} 取该值；
+        缺失或非法 stage 回落 "starting_model"（向后兼容旧条目/测试契约）。
     - {"status": "ready", "result"} → ("degraded", r) 若 r.get("degraded")，否则 ("result", r)
     - {"status": "failed", ...}     → ("error", None)（任何失败码都落到该文案）
     """
@@ -292,6 +407,9 @@ def resolve_display(entry: dict | None) -> tuple:
         return ("no_record", None)
     status = entry.get("status")
     if status == "pending":
+        stage = entry.get("stage")
+        if stage in ("starting_model", "transcribing", "scoring"):
+            return (stage, None)
         return ("starting_model", None)
     if status == "ready":
         result = entry.get("result")

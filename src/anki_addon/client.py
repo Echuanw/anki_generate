@@ -10,6 +10,7 @@
       POST /record_stop         （request_id）通知服务立即停止进行中的录音
       POST /record_submit       （request_id, front_html, back_html）确认提交：转写 + 判分
       POST /record_discard      （request_id）丢弃暂存 WAV / 取消进行中的录音
+      GET  /record_stage        （request_id）查询提交当前真实阶段（阶段文案驱动）
 
 约定（docs/语音判题/语音判题-架构设计.md 第 8 节）：
   - 非 200 响应尽量解析 JSON body 的 "code" / "error"；
@@ -168,3 +169,29 @@ class VoiceServiceClient:
     def discard_recording(self, request_id: str) -> dict:
         """POST /record_discard：丢弃本次录音（不提交、不转写、不判分）。"""
         return self._request("POST", "/record_discard", {"request_id": request_id})
+
+    def record_stage(self, request_id: str) -> dict:
+        """GET /record_stage?request_id=...：查询提交当前真实阶段。
+
+        使用本机短超时（不复用判分的长 request_timeout），避免轮询线程长时间阻塞；
+        返回 {"stage": "starting_model" | "transcribing" | "scoring",
+              "done_chunks": int, "total_chunks": int}（后两字段为分片进度，
+          旧服务端可能缺失，调用方需容错）。
+        该请求失败时抛 ServiceError，由调用方降级（保留已有阶段），不影响判分主流程。
+        """
+        from urllib.parse import quote
+
+        url = f"{self.base_url}/record_stage?request_id={quote(str(request_id), safe='')}"
+        try:
+            resp = self._session.get(url, timeout=3.0)
+        except requests.RequestException as exc:
+            raise ServiceError(f"查询阶段失败: {exc}", code=SERVICE_UNAVAILABLE) from exc
+        if resp.status_code != 200:
+            raise ServiceError(f"查询阶段失败: HTTP {resp.status_code}", code=ERROR)
+        try:
+            data = resp.json()
+        except ValueError:
+            raise ServiceError("查询阶段返回非 JSON 响应", code=ERROR) from None
+        if not isinstance(data, dict):
+            raise ServiceError("查询阶段返回结构异常", code=ERROR)
+        return data

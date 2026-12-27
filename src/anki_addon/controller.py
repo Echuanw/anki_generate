@@ -26,6 +26,7 @@ from __future__ import annotations
 import json
 import logging
 import threading
+import time
 import uuid
 from pathlib import Path
 
@@ -226,13 +227,21 @@ def on_show_answer(card) -> None:
         if mw is None or getattr(mw, "reviewer", None) is None:
             return
         ctx = extract_card_context(card)
-        entry = get_task_manager().store.get(ctx["guid"], ctx["ord"])
-        state, result = back_ui.resolve_display(entry)
-        if state == "error":
-            html = back_ui.render_box_html(state, 0.0, None, result)
-        else:
-            html = back_ui.render_box_html(state, 0.0, result)
-        _eval_back_box(html)
+        tm = get_task_manager()
+        entry = tm.store.get(ctx["guid"], ctx["ord"])
+        # 翻面首屏：对 pending 条目实时探测一次真实阶段与分片进度，保证首行
+        # 「启动转写模型中 / 转写中 (x/x)」与模型实际就绪状态一致；探测失败则沿用缓存。
+        if isinstance(entry, dict) and entry.get("status") == "pending":
+            apply_probe = getattr(tm, "_apply_stage_probe", None)
+            if callable(apply_probe):
+                with getattr(tm, "_ids_lock", threading.Lock()):
+                    rid = getattr(tm, "_request_ids", {}).get(
+                        TaskStore._key(ctx["guid"], ctx["ord"])
+                    )
+                if rid:
+                    apply_probe(ctx["guid"], ctx["ord"], rid)
+                    entry = tm.store.get(ctx["guid"], ctx["ord"])
+        _eval_back_box(_render_back_entry(entry))
     except Exception:  # noqa: BLE001  非 Anki 环境 / reviewer 未就绪时忽略
         log.debug("on_show_answer：注入反面判分盒子失败（非 Anki 环境可忽略）")
 
@@ -390,9 +399,14 @@ class TaskStore:
     """以 (guid, ord) 为键缓存判分任务状态与结果。
 
     条目结构：
-      pending → {"status": "pending"}
+      pending → {"status": "pending"} 或
+                {"status": "pending", "stage": "starting_model" | "transcribing" | "scoring"}
       ready   → {"status": "ready", "result": <判分 JSON dict>}
       failed  → {"status": "failed", "code": str, "message": str}
+
+    真实运行还会写入逐行时间线 timeline（已完成阶段 + 当前进行中阶段，含耗时与分片进度）
+    与 progress=[已完成分片, 总分片]，供反面「逐行 append」渲染；缺省时 back_ui
+    回落单行渲染并默认 "starting_model"，兼容旧条目与既有测试契约。
 
     线程安全：内部用一把锁保护读写（后台线程写、主线程读）。
     """
@@ -411,9 +425,85 @@ class TaskStore:
             entry = self._data.get(self._key(guid, ord_))
             return dict(entry) if entry is not None else None
 
-    def set_pending(self, guid, ord_) -> None:
+    def set_pending(self, guid, ord_, stage: str | None = None) -> None:
+        entry: dict = {"status": "pending"}
+        if stage in ("starting_model", "transcribing", "scoring"):
+            entry["stage"] = stage
         with self._lock:
-            self._data[self._key(guid, ord_)] = {"status": "pending"}
+            self._data[self._key(guid, ord_)] = entry
+
+    def set_stage(self, guid, ord_, stage: str) -> bool:
+        """更新 pending 条目的真实阶段；仅当阶段确实变化且仍为 pending 时返回 True。"""
+        if stage not in ("starting_model", "transcribing", "scoring"):
+            return False
+        with self._lock:
+            entry = self._data.get(self._key(guid, ord_))
+            if not isinstance(entry, dict) or entry.get("status") != "pending":
+                return False
+            if entry.get("stage") == stage:
+                return False
+            entry["stage"] = stage
+            return True
+
+    def update_stage_info(
+        self,
+        guid,
+        ord_,
+        stage: str,
+        done_chunks=None,
+        total_chunks=None,
+        now: float | None = None,
+    ) -> bool:
+        """按真实阶段与分片进度推进 pending 条目的逐行时间线；返回是否发生变化。
+
+        - 阶段变化时：把当前 active 行标记为 done 并结算耗时，追加新的 active 行；
+        - 同阶段时：刷新 active 行耗时（data-elapsed 基准）与分片进度 (x/x)；
+        - 仅在阶段切换 / 分片进度变化 / 首次建立时间线时返回 True，避免无谓重绘。
+        """
+        if stage not in ("starting_model", "transcribing", "scoring"):
+            return False
+        if now is None:
+            now = time.monotonic()
+        with self._lock:
+            entry = self._data.get(self._key(guid, ord_))
+            if not isinstance(entry, dict) or entry.get("status") != "pending":
+                return False
+            tl = [dict(r) for r in (entry.get("timeline") or []) if isinstance(r, dict)]
+            changed = False
+            if tl and not tl[-1].get("done") and tl[-1].get("stage") != stage:
+                prev = tl[-1]
+                start = prev.get("started_at", now)
+                prev["done"] = True
+                try:
+                    prev["elapsed"] = max(0.0, now - float(start))
+                except (TypeError, ValueError):
+                    prev["elapsed"] = 0.0
+                prev.pop("started_at", None)
+                changed = True
+            if not tl or tl[-1].get("stage") != stage or tl[-1].get("done"):
+                tl.append({"stage": stage, "done": False, "started_at": now, "elapsed": 0.0})
+                changed = True
+            cur = tl[-1]
+            start = cur.get("started_at", now)
+            try:
+                cur["elapsed"] = max(0.0, now - float(start))
+            except (TypeError, ValueError):
+                cur["elapsed"] = 0.0
+            if stage == "transcribing" and done_chunks is not None and total_chunks is not None:
+                try:
+                    d, t = int(done_chunks), int(total_chunks)
+                except (TypeError, ValueError):
+                    d, t = None, None
+                if d is not None and t is not None and (cur.get("done_chunks"), cur.get("total_chunks")) != (d, t):
+                    cur["done_chunks"], cur["total_chunks"] = d, t
+                    changed = True
+            if entry.get("stage") != stage:
+                entry["stage"] = stage
+                changed = True
+            entry["timeline"] = tl
+            if stage == "transcribing" and cur.get("done_chunks") is not None:
+                entry["progress"] = [cur["done_chunks"], cur["total_chunks"]]
+            return changed
 
     def set_ready(self, guid, ord_, result: dict) -> None:
         with self._lock:
@@ -526,6 +616,77 @@ class TaskManager:
             log.debug("停止录音请求失败（guid=%s, ord=%s）：%s", guid, ord_, exc)
             return False
 
+    def _probe_stage_info(self, request_id: str) -> dict | None:
+        """向服务端查询提交的真实阶段与分片进度；无能力或失败返回 None（降级）。
+
+        返回 {"stage", "done_chunks", "total_chunks", "now"}；后两字段旧服务端
+        可能缺失（为 None），此时仅按阶段推进时间线，不展示 (x/x)。
+        """
+        probe = getattr(self.client, "record_stage", None)
+        if not callable(probe):
+            return None
+        try:
+            data = probe(request_id)
+        except Exception as exc:  # noqa: BLE001  阶段查询失败不应影响判分主流程
+            log.debug("查询真实阶段失败（已忽略）：%s", exc)
+            return None
+        if isinstance(data, dict) and data.get("stage") in (
+            "starting_model", "transcribing", "scoring"
+        ):
+            return {
+                "stage": str(data["stage"]),
+                "done_chunks": data.get("done_chunks"),
+                "total_chunks": data.get("total_chunks"),
+                "now": time.monotonic(),
+            }
+        return None
+
+    def _probe_stage(self, request_id: str) -> str | None:
+        """仅返回真实阶段字符串（兼容旧调用/测试契约）。"""
+        info = self._probe_stage_info(request_id)
+        return info["stage"] if info is not None else None
+
+    def _apply_stage_probe(self, guid, ord_, request_id: str) -> dict | None:
+        """探测一次服务端阶段与分片进度，并推进 TaskStore 的逐行时间线。"""
+        info = self._probe_stage_info(request_id)
+        if info is None:
+            return None
+        self.store.update_stage_info(
+            guid,
+            ord_,
+            info["stage"],
+            done_chunks=info.get("done_chunks"),
+            total_chunks=info.get("total_chunks"),
+            now=info["now"],
+        )
+        return info
+
+    def _poll_stage(self, guid, ord_, request_id: str, epoch) -> None:
+        """后台轮询真实阶段与分片进度：变化时更新缓存并回调 on_update("stage")。
+
+        退出条件：任务代号失效（discard/新一轮录音）、条目不再是 pending、或超时兜底。
+        """
+        key = TaskStore._key(guid, ord_)
+        deadline = time.monotonic() + 420.0
+        while time.monotonic() < deadline:
+            if self._is_stale(key, epoch):
+                return
+            entry = self.store.get(guid, ord_)
+            if not isinstance(entry, dict) or entry.get("status") != "pending":
+                return
+            info = self._probe_stage_info(request_id)
+            if info and self.store.update_stage_info(
+                guid,
+                ord_,
+                info["stage"],
+                done_chunks=info.get("done_chunks"),
+                total_chunks=info.get("total_chunks"),
+                now=info["now"],
+            ):
+                if self.on_update is not None:
+                    self.on_update(guid, ord_, "stage", info)
+            time.sleep(0.4)
+
     def submit_recording(self, guid, ord_, front_html: str, back_html: str) -> bool:
         """确认提交本次录音：对暂存录音转写 + 判分；已受理返回 True。"""
         key = TaskStore._key(guid, ord_)
@@ -537,9 +698,14 @@ class TaskManager:
         if self.store.is_active(guid, ord_):
             return False
         self.store.set_pending(guid, ord_)
+        # 提交瞬间先探测一次真实阶段与分片进度，保证翻面首屏即与模型就绪状态一致
+        self._apply_stage_probe(guid, ord_, request_id)
         args = (guid, ord_, request_id, front_html, back_html, epoch)
         if self.run_async:
             threading.Thread(target=self._run_submit, args=args, daemon=True).start()
+            threading.Thread(
+                target=self._poll_stage, args=(guid, ord_, request_id, epoch), daemon=True
+            ).start()
         else:
             self._run_submit(*args)
         return True
@@ -763,6 +929,27 @@ def _eval_back_box(html: str) -> None:
     _run_on_main(lambda: _eval_back_box_now(html))
 
 
+def _render_back_entry(entry) -> str:
+    """把 TaskStore 条目渲染为反面盒子 HTML（含逐行时间线与分片进度）。
+
+    pending 条目带 timeline / progress 时逐行 append 渲染；缺省回落实体单行，
+    兼容旧条目与既有测试契约。结果/错误态忽略 timeline。
+    """
+    state, result = back_ui.resolve_display(entry)
+    rows = None
+    progress = None
+    if isinstance(entry, dict) and entry.get("status") == "pending":
+        rows = entry.get("timeline")
+        prog = entry.get("progress")
+        if isinstance(prog, (list, tuple)) and len(prog) == 2:
+            progress = (prog[0], prog[1])
+    if state == "error":
+        return back_ui.render_box_html(state, 0.0, None, result,
+                                       rows=rows, progress=progress)
+    return back_ui.render_box_html(state, 0.0, result,
+                                   rows=rows, progress=progress)
+
+
 def _on_task_update(guid, ord_, status: str, payload) -> None:
     """TaskManager.on_update 真实实现：根据阶段更新正面状态 / 反面判分盒。
 
@@ -782,6 +969,16 @@ def _on_task_update(guid, ord_, status: str, payload) -> None:
                 _push_front_state(_front_state, 0.0)
             return
 
+        if status == "stage":
+            # 真实阶段/分片进度更新：仅在已翻到反面时渲染逐行时间线，正面绝不注入（防剧透）
+            if not _showing_answer:
+                return
+            entry = get_task_manager().store.get(guid, ord_)
+            if not isinstance(entry, dict) or entry.get("status") != "pending":
+                return
+            _eval_back_box(_render_back_entry(entry))
+            return
+
         if status == "ready":
             entry = {"status": "ready", "result": payload}
         else:
@@ -795,12 +992,7 @@ def _on_task_update(guid, ord_, status: str, payload) -> None:
         if not _showing_answer:
             return
 
-        state, result = back_ui.resolve_display(entry)
-        if state == "error":
-            html = back_ui.render_box_html(state, 0.0, None, result)
-        else:
-            html = back_ui.render_box_html(state, 0.0, result)
-        _eval_back_box(html)
+        _eval_back_box(_render_back_entry(entry))
     except Exception:  # noqa: BLE001  非 Anki 环境 / reviewer 未就绪时忽略
         log.debug("on_task_update：推送反面更新失败（非 Anki 环境可忽略）")
 

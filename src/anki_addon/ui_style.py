@@ -70,8 +70,16 @@ _UI_CSS = """
 }
 .av-norecord { color: #888780; font-size: 12px; text-align: center; }
 
-/* 加载态 */
-.av-loading { display: flex; align-items: center; gap: 10px; min-height: 24px; }
+/* 加载态：逐行 append 时间线（已完成行 ✓ + 耗时，进行中行 spinner + 计时 + 分片进度） */
+.av-stages { display: flex; flex-direction: column; gap: 7px; }
+.av-stage-row { display: flex; align-items: center; gap: 10px; min-height: 22px; }
+.av-stage-row > .av-spinner { flex: 0 0 auto; width: 18px; height: 18px; }
+.av-stage-check {
+  flex: 0 0 auto; width: 18px; height: 18px; border-radius: 50%;
+  background: #1D9E75; color: #FFFFFF;
+  font-size: 11px; font-weight: 700; line-height: 1;
+  display: inline-flex; align-items: center; justify-content: center;
+}
 .av-spinner {
   flex: 0 0 auto; width: 18px; height: 18px; border-radius: 50%;
   border: 2px solid #B4B2A9; border-top-color: #378ADD;
@@ -79,7 +87,14 @@ _UI_CSS = """
 }
 @keyframes av-spin { to { transform: rotate(360deg); } }
 .av-stage-text { font-size: 13px; color: #2C2C2A; white-space: nowrap; }
+.av-stage-row.done .av-stage-text { color: #5F5E5A; }
 .av-stage-timer { font-variant-numeric: tabular-nums; }
+/* 转写分片进度 (x/x) */
+.av-stage-progress {
+  font-variant-numeric: tabular-nums; font-weight: 600;
+  color: #378ADD; margin-left: 2px;
+}
+.av-stage-row.done .av-stage-progress { color: #1D9E75; }
 
 /* 结果态 */
 .av-head { display: flex; align-items: baseline; gap: 12px; margin-bottom: 6px; }
@@ -146,6 +161,10 @@ _UI_CSS = """
 .nightMode .av-stage-text,
 .nightMode .av-head-title { color: #F3E6C4; }
 .nightMode .av-spinner { border-color: #6B5830; border-top-color: #7FB8F0; }
+.nightMode .av-stage-check { background: #2E9C7A; color: #FFFFFF; }
+.nightMode .av-stage-row.done .av-stage-text { color: #B6A479; }
+.nightMode .av-stage-progress { color: #7FB8F0; }
+.nightMode .av-stage-row.done .av-stage-progress { color: #4FC79E; }
 .nightMode .av-item::before { background: #8A7A55; }
 .nightMode .av-item.av-correct::before { background: #4FC79E; }
 .nightMode .av-item.av-partial::before { background: #E0A03C; }

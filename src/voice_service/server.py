@@ -107,6 +107,10 @@ class _Recording:
         self.windows: list[tuple[float, float]] = []
         # 旧签名录音器（无 on_block）：暂存整段 WAV，submit 时才切片转写
         self.offline_wav: bytes | None = None
+        # 当前提交阶段（starting_model / transcribing / scoring），由 record_submit 更新
+        self.stage: str = "starting_model"
+        # 关联的 request_id，供后台转写线程上报阶段
+        self.request_id: str = ""
 
     def slice_frames(self, start_frame: int, end_frame: int):
         """拼接 blocks 并取 [start_frame, end_frame) 帧；调用方需持 cond 锁。"""
@@ -211,12 +215,76 @@ def create_app(
     # 三步式流程：record_start 的录音状态（分片提前转写结果），confirm 提交才合并判分，否直接丢弃
     pending_states: dict[str, _Recording] = {}
     active_states: dict[str, _Recording] = {}
+    # 分片进度：progress_states 在录音/判分进行中指向 _Recording（实时读 texts/windows），
+    # 判分结束后把最终 (已完成分片, 总分片) 存入 progress_counts 轻量快照并释放音频，
+    # 使插件在结果到达前的最后一次轮询仍可看到完整 (x/x)。均受 record_lock 保护。
+    progress_states: dict[str, _Recording] = {}
+    progress_counts: dict[str, tuple[int, int]] = {}
+    max_progress_counts = 128
     discarded_ids: set[str] = set()
     max_pending_states = 8
+
+    # 提交阶段表：request_id -> starting_model / transcribing / scoring。
+    # 阶段单调向前（只升不降）：首个 SSE delta 或 loaded 就绪推进到 transcribing，
+    # 全部分片转写完成后、进入合并/判分大模型前推进到 scoring。
+    stage_lock = threading.Lock()
+    stages: dict[str, str] = {}
+    _STAGE_ORDER = {"starting_model": 0, "transcribing": 1, "scoring": 2}
+
+    def _set_stage(rid: str, stage: str, *, reset: bool = False) -> None:
+        """按单调顺序更新阶段；reset=True 用于新一轮提交从头开始。"""
+        if not rid:
+            return
+        with stage_lock:
+            if reset:
+                stages[rid] = stage
+                return
+            cur = stages.get(rid, "starting_model")
+            if _STAGE_ORDER.get(stage, 0) >= _STAGE_ORDER.get(cur, 0):
+                stages[rid] = stage
+
+    def _get_stage(rid: str) -> str:
+        with stage_lock:
+            return stages.get(rid, "starting_model")
+
+    def _asr_loaded() -> bool:
+        """查询 evoice /api/asr-models 的 loaded，判断默认 ASR 模型是否已就绪。
+
+        注入的 evoice_client 无 model_loaded 能力或查询失败 → 保守返回 False，
+        此时由首个 SSE delta 校正切换到 transcribing。
+        """
+        probe = getattr(evoice_client, "model_loaded", None)
+        if not callable(probe):
+            return False
+        try:
+            return bool(probe())
+        except Exception:  # noqa: BLE001  探测失败不应中断主流程
+            return False
 
     # 后台转写：单个串行 daemon 工作线程，不阻塞录音与请求线程
     job_q: queue.Queue = queue.Queue()
     worker_started = [False]
+
+    def _transcribe_call(wav_bytes: bytes, rid: str) -> str:
+        """发送单个分片给 evoice：前置探测 loaded 决定阶段，首个 SSE delta 校正为 transcribing。
+
+        - 发送前查 /api/asr-models 的 loaded：已就绪 → transcribing，否则保持 starting_model
+          （阶段单调向前，不会被后续探测回退）；
+        - 仅当注入的 evoice_client.transcribe 支持 on_first_delta 关键字时传入回调，
+          兼容仅有 transcribe(wav_bytes) 签名的测试替身。
+        """
+        if _asr_loaded():
+            _set_stage(rid, "transcribing")
+        else:
+            _set_stage(rid, "starting_model")
+        fn = evoice_client.transcribe
+        try:
+            supports_cb = "on_first_delta" in inspect.signature(fn).parameters
+        except (TypeError, ValueError):
+            supports_cb = False
+        if supports_cb:
+            return fn(wav_bytes, on_first_delta=lambda: _set_stage(rid, "transcribing"))
+        return fn(wav_bytes)
 
     def _worker_loop() -> None:
         while True:
@@ -229,7 +297,7 @@ def create_app(
                     skip = state.discarded
                 if not skip:
                     try:
-                        text = evoice_client.transcribe(wav_bytes)
+                        text = _transcribe_call(wav_bytes, state.request_id)
                     except Exception as exc:  # noqa: BLE001
                         with state.cond:
                             if not state.discarded:
@@ -362,37 +430,54 @@ def create_app(
         state: _Recording, front_html: str, back_html: str
     ) -> JSONResponse:
         """等待该录音所有分片转写完成 → 多片时合并 → 判分。"""
-        with state.cond:
-            offline = state.offline_wav
-            state.offline_wav = None
-        if offline is not None:
-            _enqueue_offline(state, offline)
-
-        state.wait_done()
-        err = state.first_error()
-        if err is not None:
-            return _transcribe_error_response(err)
-
-        with state.cond:
-            fragments = [state.texts[i] for i in sorted(state.texts)]
-            windows = list(state.windows) or None
-
+        rid = state.request_id
         try:
-            transcript = chunking.merge_transcripts(
-                fragments, llm_call=llm_call, config=cfg, windows=windows
-            )
-            result = evaluate_card(
-                front_html,
-                back_html,
-                transcript,
-                config=cfg,
-                llm_call=llm_call,
-            )
-            return JSONResponse(status_code=200, content=result)
-        except AnswerExtractError as exc:
-            return _error(400, str(exc), "ANSWER_COUNT_MISMATCH")
-        except Exception as exc:  # noqa: BLE001
-            return _error(500, str(exc), "INTERNAL_ERROR")
+            with state.cond:
+                offline = state.offline_wav
+                state.offline_wav = None
+            if offline is not None:
+                _enqueue_offline(state, offline)
+
+            state.wait_done()
+            err = state.first_error()
+            if err is not None:
+                return _transcribe_error_response(err)
+
+            # 全部分片转写就绪 → 即将调用合并 / 判分大模型，阶段推进到「打分中」
+            _set_stage(rid, "scoring")
+
+            with state.cond:
+                fragments = [state.texts[i] for i in sorted(state.texts)]
+                windows = list(state.windows) or None
+
+            try:
+                transcript = chunking.merge_transcripts(
+                    fragments, llm_call=llm_call, config=cfg, windows=windows
+                )
+                result = evaluate_card(
+                    front_html,
+                    back_html,
+                    transcript,
+                    config=cfg,
+                    llm_call=llm_call,
+                )
+                return JSONResponse(status_code=200, content=result)
+            except AnswerExtractError as exc:
+                return _error(400, str(exc), "ANSWER_COUNT_MISMATCH")
+            except Exception as exc:  # noqa: BLE001
+                return _error(500, str(exc), "INTERNAL_ERROR")
+        finally:
+            # 判分结束（含失败/异常）：把最终分片计数落成轻量快照，释放 _Recording 音频。
+            with state.cond:
+                done_chunks = len(state.texts)
+                total_chunks = len(state.windows)
+            with record_lock:
+                if progress_states.get(rid) is state:
+                    progress_states.pop(rid, None)
+                if rid:
+                    progress_counts[rid] = (done_chunks, total_chunks)
+                    while len(progress_counts) > max_progress_counts:
+                        progress_counts.pop(next(iter(progress_counts)))
 
     def _transcribe_and_score(wav: bytes, front_html: str, back_html: str) -> JSONResponse:
         """转写 + 判分（兼容旧单元调用；离线单段 WAV 路径）。"""
@@ -480,6 +565,7 @@ def create_app(
         max_s = req.max_seconds if req.max_seconds is not None else cfg["max_record_seconds"]
         stop_event = threading.Event()
         state = _Recording()
+        state.request_id = rid
         with record_lock:
             if rid in discarded_ids:
                 # 丢弃请求先到（用户刚开始录音就取消/翻面/切卡）：直接放弃，不开麦
@@ -491,6 +577,8 @@ def create_app(
                 stop_event.set()
             pending_states.pop(rid, None)
             active_states[rid] = state
+            progress_states[rid] = state
+            progress_counts.pop(rid, None)
 
         def _should_stop() -> bool:
             return stop_event.is_set()
@@ -537,6 +625,43 @@ def create_app(
                 pending_states.pop(next(iter(pending_states)))
         return JSONResponse(status_code=200, content={"ok": True, "discarded": False})
 
+    # ------------------------------ GET /record_stage --------------------- #
+    @app.get("/record_stage")
+    def record_stage(request_id: str = "") -> JSONResponse:
+        """查询某次提交的真实阶段（供插件反面首屏与阶段轮询）。
+
+        - request_id 在 stages 中：返回该提交的单调阶段（starting_model / transcribing / scoring）；
+        - 尚无该 request_id（插件在服务端收到 /record_submit 前首查）：实时探测 evoice
+          loaded 决定 starting_model（未就绪）/ transcribing（已就绪）；
+        - 判分已返回时阶段停在 scoring，插件拿到 ready 即替换为结果，不再轮询；
+        - 附带分片进度 done_chunks / total_chunks（已完成转写分片数 / 总分片数，
+          无记录时为 0/0），供反面「转写中… (x/x)」展示真实进度。
+        """
+        with stage_lock:
+            stage = stages.get(request_id) if request_id else None
+        if stage is None:
+            stage = "transcribing" if _asr_loaded() else "starting_model"
+        done_chunks, total_chunks = 0, 0
+        with record_lock:
+            rec = progress_states.get(request_id)
+            if rec is not None:
+                with rec.cond:
+                    done_chunks = len(rec.texts)
+                    total_chunks = len(rec.windows)
+            elif request_id in progress_counts:
+                done_chunks, total_chunks = progress_counts[request_id]
+        # 旧签名（离线单片）录音器不写 windows，用已完成数兜底，避免 (1/0)
+        if total_chunks < done_chunks:
+            total_chunks = done_chunks
+        return JSONResponse(
+            status_code=200,
+            content={
+                "stage": stage,
+                "done_chunks": done_chunks,
+                "total_chunks": total_chunks,
+            },
+        )
+
     # ----------------------------- POST /record_submit --------------------- #
     @app.post("/record_submit")
     def record_submit(req: RecordSubmitRequest) -> JSONResponse:
@@ -550,6 +675,13 @@ def create_app(
             state = pending_states.pop(req.request_id, None)
         if state is None:
             return _error(409, "没有待提交的录音（可能已丢弃或已提交）", "NO_RECORDING")
+        state.request_id = req.request_id
+        # 提交入口即按 loaded 决定初始阶段：已就绪直接 transcribing，否则 starting_model
+        _set_stage(
+            req.request_id,
+            "transcribing" if _asr_loaded() else "starting_model",
+            reset=True,
+        )
         return _finish_evaluation(state, req.front_html, req.back_html)
 
     # ----------------------------- POST /record_discard -------------------- #
@@ -566,6 +698,8 @@ def create_app(
                 ev.set()
             pending = pending_states.pop(rid, None)
             active = active_states.get(rid)
+            progress_states.pop(rid, None)
+            progress_counts.pop(rid, None)
             if len(discarded_ids) >= 128:
                 discarded_ids.clear()
             discarded_ids.add(rid)

@@ -162,8 +162,16 @@ section { margin-top: 32px; }
 }
 .av-norecord { color: #888780; font-size: 12px; text-align: center; }
 
-/* 加载态 */
-.av-loading { display: flex; align-items: center; gap: 10px; min-height: 24px; }
+/* 加载态：逐行 append 时间线（已完成行 ✓ + 耗时，进行中行 spinner + 计时） */
+.av-stages { display: flex; flex-direction: column; gap: 7px; }
+.av-stage-row { display: flex; align-items: center; gap: 10px; min-height: 22px; }
+.av-stage-row > .av-spinner { flex: 0 0 auto; width: 18px; height: 18px; }
+.av-stage-check {
+  flex: 0 0 auto; width: 18px; height: 18px; border-radius: 50%;
+  background: #1D9E75; color: #FFFFFF;
+  font-size: 11px; font-weight: 700; line-height: 1;
+  display: inline-flex; align-items: center; justify-content: center;
+}
 .av-spinner {
   flex: 0 0 auto; width: 18px; height: 18px; border-radius: 50%;
   border: 2px solid #B4B2A9; border-top-color: #378ADD;
@@ -171,7 +179,14 @@ section { margin-top: 32px; }
 }
 @keyframes av-spin { to { transform: rotate(360deg); } }
 .av-stage-text { font-size: 13px; color: #2C2C2A; white-space: nowrap; }
+.av-stage-row.done .av-stage-text { color: #5F5E5A; }
 .av-stage-timer { font-variant-numeric: tabular-nums; }
+/* 转写分片进度 (x/x)：已转写好 x 个分片 / 共 x 个分片 */
+.av-stage-progress {
+  font-variant-numeric: tabular-nums; font-weight: 600;
+  color: #378ADD; margin-left: 2px;
+}
+.av-stage-row.done .av-stage-progress { color: #1D9E75; }
 
 /* 结果态 */
 .av-head { display: flex; align-items: baseline; gap: 12px; margin-bottom: 6px; }
@@ -238,6 +253,10 @@ section { margin-top: 32px; }
 .nightMode .av-stage-text,
 .nightMode .av-head-title { color: #F3E6C4; }
 .nightMode .av-spinner { border-color: #6B5830; border-top-color: #7FB8F0; }
+.nightMode .av-stage-check { background: #2E9C7A; color: #FFFFFF; }
+.nightMode .av-stage-row.done .av-stage-text { color: #B6A479; }
+.nightMode .av-stage-progress { color: #7FB8F0; }
+.nightMode .av-stage-row.done .av-stage-progress { color: #4FC79E; }
 .nightMode .av-item::before { background: #8A7A55; }
 .nightMode .av-item.av-correct::before { background: #4FC79E; }
 .nightMode .av-item.av-partial::before { background: #E0A03C; }
@@ -259,6 +278,8 @@ section { margin-top: 32px; }
     <code>templates/style.css</code>，注入控件配色取自原型
     <code>docs/reference/语音判题-卡片交互原型.svg</code>；确认后会把 <code>av-*</code> 样式写入插件
     （<code>front_ui.py</code> / <code>back_ui.py</code> / <code>controller.py</code>）。
+    加载阶段按真实发生顺序<strong>逐行 append 累加</strong>（不互相替换），转写行带分片进度
+    <code>(已转写分片/总分片)</code>，评分完成后一次性切到「逐空判分」结果页。
   </p>
   <div class="legend">
     <span><i style="background:#B4B2A9"></i>待机灰</span>
@@ -355,21 +376,27 @@ section { margin-top: 32px; }
   <!-- ================= 反面：加载态 ================= -->
   <section>
     <div class="sec-head">
-      <h2>二、反面 · 判分盒子加载态（4 阶段）</h2>
-      <span class="sub">#av-back-box · spinner + 阶段文案 + 计时；与结果共用同一容器</span>
+      <h2>二、反面 · 判分盒子加载态（逐行 append 累加）</h2>
+      <span class="sub">#av-back-box · 阶段不互相替换，按真实发生顺序一行行往下写；已完成行 ✓ + 耗时，进行中行 spinner + 计时 + 分片进度 (x/x)</span>
     </div>
+    <p class="page-desc" style="margin-bottom:14px">
+      情形 A（模型未就绪）：<code>启动转写模型中…</code> → <code>转写中… (x/x)</code> → <code>打分中…</code>，评分完成后加载行整体撤掉、一次性切到「逐空判分」结果页；
+      情形 B（模型已就绪，如第 2 题）：首行直接是 <code>转写中… (x/x)</code> → <code>打分中…</code>。<code>(x/x)</code> = 已转写好分片数 / 总分片数。
+    </p>
     <div class="grid">
 
       <div class="demo">
-        <div class="demo-cap"><span class="st">data-state="checking"</span>检查结果…<span class="note">无计时</span></div>
+        <div class="demo-cap"><span class="st">checking</span>检查结果…<span class="note">无计时 · 一闪而过</span></div>
         <div class="card">
           <div class="ag-card">
             <div class="ag-head"><span class="ag-title">第六章::项目整体变更控制</span></div>
             <div class="ag-back"><p>项目整体变更由<span class="ans">变更控制委员会（CCB）</span>负责，需经过<span class="ans">CCB</span>审批后方可实施，并提交<span class="ans">变更管理计划</span>备案。</p></div>
             <div id="av-back-box" class="av-box" data-state="checking">
-              <div class="av-loading">
-                <div class="av-spinner" aria-hidden="true"></div>
-                <span class="av-stage-text">检查结果…</span>
+              <div class="av-stages">
+                <div class="av-stage-row active">
+                  <div class="av-spinner" aria-hidden="true"></div>
+                  <span class="av-stage-text">检查结果…</span>
+                </div>
               </div>
             </div>
           </div>
@@ -377,15 +404,17 @@ section { margin-top: 32px; }
       </div>
 
       <div class="demo">
-        <div class="demo-cap"><span class="st">data-state="starting_model"</span>启动转写模型中…<span class="note">计时 00:02</span></div>
+        <div class="demo-cap"><span class="st">情形 A · 第 1 行</span>模型未就绪<span class="note">启动转写模型中… 00:02</span></div>
         <div class="card">
           <div class="ag-card">
             <div class="ag-head"><span class="ag-title">第六章::项目整体变更控制</span></div>
             <div class="ag-back"><p>项目整体变更由<span class="ans">变更控制委员会（CCB）</span>负责，需经过<span class="ans">CCB</span>审批后方可实施，并提交<span class="ans">变更管理计划</span>备案。</p></div>
             <div id="av-back-box" class="av-box" data-state="starting_model">
-              <div class="av-loading">
-                <div class="av-spinner" aria-hidden="true"></div>
-                <span class="av-stage-text">启动转写模型中… 00:02</span>
+              <div class="av-stages">
+                <div class="av-stage-row active">
+                  <div class="av-spinner" aria-hidden="true"></div>
+                  <span class="av-stage-text">启动转写模型中… <span class="av-stage-timer" data-elapsed="2">00:02</span></span>
+                </div>
               </div>
             </div>
           </div>
@@ -393,15 +422,21 @@ section { margin-top: 32px; }
       </div>
 
       <div class="demo">
-        <div class="demo-cap"><span class="st">data-state="transcribing"</span>转写中…<span class="note">计时 00:04</span></div>
+        <div class="demo-cap"><span class="st">情形 A · 第 2 行</span>模型启动完成，追加转写中<span class="note">转写中… 00:04 (2/3)</span></div>
         <div class="card">
           <div class="ag-card">
             <div class="ag-head"><span class="ag-title">第六章::项目整体变更控制</span></div>
             <div class="ag-back"><p>项目整体变更由<span class="ans">变更控制委员会（CCB）</span>负责，需经过<span class="ans">CCB</span>审批后方可实施，并提交<span class="ans">变更管理计划</span>备案。</p></div>
             <div id="av-back-box" class="av-box" data-state="transcribing">
-              <div class="av-loading">
-                <div class="av-spinner" aria-hidden="true"></div>
-                <span class="av-stage-text">转写中… 00:04</span>
+              <div class="av-stages">
+                <div class="av-stage-row done">
+                  <span class="av-stage-check" aria-hidden="true">✓</span>
+                  <span class="av-stage-text">启动转写模型中 00:02</span>
+                </div>
+                <div class="av-stage-row active">
+                  <div class="av-spinner" aria-hidden="true"></div>
+                  <span class="av-stage-text">转写中… <span class="av-stage-timer" data-elapsed="4">00:04</span><span class="av-stage-progress">(2/3)</span></span>
+                </div>
               </div>
             </div>
           </div>
@@ -409,15 +444,65 @@ section { margin-top: 32px; }
       </div>
 
       <div class="demo">
-        <div class="demo-cap"><span class="st">data-state="scoring"</span>打分中…<span class="note">计时 00:03</span></div>
+        <div class="demo-cap"><span class="st">情形 A · 第 3 行</span>转写完成，追加打分中<span class="note">打分中… 00:03</span></div>
         <div class="card">
           <div class="ag-card">
             <div class="ag-head"><span class="ag-title">第六章::项目整体变更控制</span></div>
             <div class="ag-back"><p>项目整体变更由<span class="ans">变更控制委员会（CCB）</span>负责，需经过<span class="ans">CCB</span>审批后方可实施，并提交<span class="ans">变更管理计划</span>备案。</p></div>
             <div id="av-back-box" class="av-box" data-state="scoring">
-              <div class="av-loading">
-                <div class="av-spinner" aria-hidden="true"></div>
-                <span class="av-stage-text">打分中… 00:03</span>
+              <div class="av-stages">
+                <div class="av-stage-row done">
+                  <span class="av-stage-check" aria-hidden="true">✓</span>
+                  <span class="av-stage-text">启动转写模型中 00:02</span>
+                </div>
+                <div class="av-stage-row done">
+                  <span class="av-stage-check" aria-hidden="true">✓</span>
+                  <span class="av-stage-text">转写中 00:06 <span class="av-stage-progress">(3/3)</span></span>
+                </div>
+                <div class="av-stage-row active">
+                  <div class="av-spinner" aria-hidden="true"></div>
+                  <span class="av-stage-text">打分中… <span class="av-stage-timer" data-elapsed="3">00:03</span></span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="demo">
+        <div class="demo-cap"><span class="st">情形 B · 第 1 行</span>模型已就绪，首行直接转写中<span class="note">转写中… 00:03 (1/2)</span></div>
+        <div class="card">
+          <div class="ag-card">
+            <div class="ag-head"><span class="ag-title">第六章::项目整体变更控制</span></div>
+            <div class="ag-back"><p>项目整体变更由<span class="ans">变更控制委员会（CCB）</span>负责，需经过<span class="ans">CCB</span>审批后方可实施，并提交<span class="ans">变更管理计划</span>备案。</p></div>
+            <div id="av-back-box" class="av-box" data-state="transcribing">
+              <div class="av-stages">
+                <div class="av-stage-row active">
+                  <div class="av-spinner" aria-hidden="true"></div>
+                  <span class="av-stage-text">转写中… <span class="av-stage-timer" data-elapsed="3">00:03</span><span class="av-stage-progress">(1/2)</span></span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="demo">
+        <div class="demo-cap"><span class="st">情形 B · 第 2 行</span>转写完成，追加打分中<span class="note">打分中… 00:02</span></div>
+        <div class="card">
+          <div class="ag-card">
+            <div class="ag-head"><span class="ag-title">第六章::项目整体变更控制</span></div>
+            <div class="ag-back"><p>项目整体变更由<span class="ans">变更控制委员会（CCB）</span>负责，需经过<span class="ans">CCB</span>审批后方可实施，并提交<span class="ans">变更管理计划</span>备案。</p></div>
+            <div id="av-back-box" class="av-box" data-state="scoring">
+              <div class="av-stages">
+                <div class="av-stage-row done">
+                  <span class="av-stage-check" aria-hidden="true">✓</span>
+                  <span class="av-stage-text">转写中 00:05 <span class="av-stage-progress">(2/2)</span></span>
+                </div>
+                <div class="av-stage-row active">
+                  <div class="av-spinner" aria-hidden="true"></div>
+                  <span class="av-stage-text">打分中… <span class="av-stage-timer" data-elapsed="2">00:02</span></span>
+                </div>
               </div>
             </div>
           </div>
@@ -645,15 +730,25 @@ section { margin-top: 32px; }
       </div>
 
       <div class="demo">
-        <div class="demo-cap"><span class="st">nightMode</span>反面 · 加载中</div>
+        <div class="demo-cap"><span class="st">nightMode</span>反面 · 加载中（逐行累加）</div>
         <div class="nightMode card">
           <div class="ag-card">
             <div class="ag-head"><span class="ag-title">第六章::项目整体变更控制</span></div>
             <div class="ag-back"><p>项目整体变更由<span class="ans">变更控制委员会（CCB）</span>负责，需经过<span class="ans">CCB</span>审批后方可实施，并提交<span class="ans">变更管理计划</span>备案。</p></div>
             <div id="av-back-box" class="av-box" data-state="scoring">
-              <div class="av-loading">
-                <div class="av-spinner" aria-hidden="true"></div>
-                <span class="av-stage-text">打分中… 00:03</span>
+              <div class="av-stages">
+                <div class="av-stage-row done">
+                  <span class="av-stage-check" aria-hidden="true">✓</span>
+                  <span class="av-stage-text">启动转写模型中 00:02</span>
+                </div>
+                <div class="av-stage-row done">
+                  <span class="av-stage-check" aria-hidden="true">✓</span>
+                  <span class="av-stage-text">转写中 00:06 <span class="av-stage-progress">(3/3)</span></span>
+                </div>
+                <div class="av-stage-row active">
+                  <div class="av-spinner" aria-hidden="true"></div>
+                  <span class="av-stage-text">打分中… <span class="av-stage-timer" data-elapsed="3">00:03</span></span>
+                </div>
               </div>
             </div>
           </div>

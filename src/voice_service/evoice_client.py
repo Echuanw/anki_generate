@@ -90,8 +90,52 @@ class EvoiceClient:
             f"evoice 登录失败: HTTP {resp.status_code}", code="TRANSCRIBE_FAILED"
         )
 
+    def model_loaded(self, asr_id: str = "") -> bool:
+        """GET /api/asr-models：判断指定（或默认）ASR 模型是否已驻留内存。
+
+        依据 evoice 的 `loaded` 字段（asr.loaded_ids() = 已加载模型 id 列表）：
+          - default 为 /api/asr-models 返回的默认 ASR 模型 id；
+          - 目标 id = asr_id 或 default；目标出现在 loaded 中即视为「模型已就绪」。
+        未登录时先 login 一次（复用同一 Session Cookie）；鉴权/网络错误按
+        transcribe 同一异常体系上抛，由调用方决定如何降级，不在本方法内重试登录。
+        """
+        if not self._logged_in:
+            self.login()
+        try:
+            resp = self._session.get(
+                f"{self.base_url}/api/asr-models", timeout=self.timeout
+            )
+        except (requests.RequestException, OSError) as exc:
+            raise EvoiceUnavailableError("evoice 服务不可达") from exc
+
+        if resp.status_code in (401, 403):
+            raise EvoiceAuthError("evoice 口令失效，请修改本地配置", code="AUTH_FAILED")
+        if resp.status_code != 200:
+            raise EvoiceError(
+                f"evoice 查询 ASR 模型失败: HTTP {resp.status_code}",
+                code="TRANSCRIBE_FAILED",
+            )
+        try:
+            data = resp.json()
+        except ValueError:
+            raise EvoiceError(
+                "evoice 查询 ASR 模型返回非 JSON", code="TRANSCRIBE_FAILED"
+            ) from None
+        if not isinstance(data, dict):
+            return False
+        default = str(data.get("default") or "")
+        target = asr_id or default
+        loaded = data.get("loaded") or []
+        if not isinstance(loaded, list):
+            return False
+        return bool(target) and target in [str(x) for x in loaded]
+
     def transcribe(
-        self, wav_bytes: bytes, asr_id: str = "", filename: str = "audio.wav"
+        self,
+        wav_bytes: bytes,
+        asr_id: str = "",
+        filename: str = "audio.wav",
+        on_first_delta=None,
     ) -> str:
         """上传音频并按 SSE 收识别文本，返回拼接后的文本（strip）。
 
@@ -99,9 +143,12 @@ class EvoiceClient:
         响应 401/403 → EvoiceAuthError，不重新登录；
         网络异常/超时 → EvoiceUnavailableError；
         SSE 中 {"error": ...} → EvoiceError(code="TRANSCRIBE_FAILED")。
+        on_first_delta：可选回调，首个非空 SSE delta 到达时调用至多一次，
+        用于把「启动转写模型中」切换为「转写中」（模型已就绪的真实信号）。
         """
         if not self._logged_in:
             self.login()
+        first_delta_fired = [False]
 
         def _do_transcribe() -> str:
             try:
@@ -146,6 +193,12 @@ class EvoiceClient:
                         delta = evt.get("delta") or {}
                         text = delta.get("text", "") if isinstance(delta, dict) else ""
                         if text:
+                            if not first_delta_fired[0] and callable(on_first_delta):
+                                first_delta_fired[0] = True
+                                try:
+                                    on_first_delta()
+                                except Exception:  # noqa: BLE001  回调异常绝不影响转写
+                                    pass
                             parts.append(text)
                     elif "error" in evt:
                         msg = evt.get("error")
