@@ -1,0 +1,217 @@
+"""本地判分 HTTP 服务（F5 / T7）。
+
+常驻 127.0.0.1:18765 的 FastAPI 服务，提供三个接口（契约见
+docs/语音判题/语音判题-架构设计.md 第 6.4、8 节）：
+
+  GET  /health              -> {"status", "evoice", "llm"} 依赖探活
+  POST /evaluate            -> 纯文本判分（跳过录音与转写）
+  POST /record_and_evaluate -> 录音 → evoice 转写 → 判分
+
+依赖注入（便于单测）：
+  create_app(config=None, *, recorder=None, evoice_client=None, llm_call=None)
+    - config 为 None 时调用 config.load_config()；为 dict 时直接使用；
+    - recorder: callable(max_seconds) -> WAV bytes；默认用 recorder.record_wav；
+    - evoice_client: 需有 .transcribe(wav_bytes) -> str；默认 evoice_client.create_client(cfg)；
+    - llm_call: 透传给 evaluator.evaluate_card 的 llm_call。
+
+模块导入时不加载配置文件（缺 config.json 也能 import）；
+`python -m voice_service.server` 启动时读取本地配置并监听 listen_host:listen_port。
+"""
+from __future__ import annotations
+
+import requests
+from fastapi import FastAPI
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel
+
+from voice_service import config as cfgmod
+from voice_service import evoice_client as evoice_mod
+from voice_service.answer_extract import AnswerExtractError, extract_card
+from voice_service.evoice_client import (
+    EvoiceAuthError,
+    EvoiceError,
+    EvoiceUnavailableError,
+)
+from voice_service.evaluator import evaluate_card
+from voice_service.recorder import RecorderError, record_wav
+
+__all__ = ["create_app", "main"]
+
+_HEALTH_TIMEOUT = 3.0  # 探活超时上限（秒），实际取 min(3, llm_timeout)
+
+
+# ------------------------------- 请求模型 ---------------------------------- #
+class EvaluateRequest(BaseModel):
+    front_html: str
+    back_html: str
+    transcript: str
+
+
+class RecordAndEvaluateRequest(BaseModel):
+    front_html: str
+    back_html: str
+    max_seconds: float | None = None
+
+
+# ------------------------------- 错误响应 ---------------------------------- #
+def _error(status_code: int, message: str, code: str) -> JSONResponse:
+    """统一 JSON 错误响应：顶层必含 error 与 code 两个键。"""
+    return JSONResponse(status_code=status_code, content={"error": message, "code": code})
+
+
+# ------------------------------- 依赖探活 ---------------------------------- #
+def _probe_evoice(session: requests.Session, cfg: dict) -> str:
+    """GET {evoice_url}/：收到任何 HTTP 响应（哪怕 401/404）算 ok，连接失败算 unavailable。"""
+    try:
+        session.get(cfg["evoice_url"].rstrip("/") + "/", timeout=_HEALTH_TIMEOUT)
+        return "ok"
+    except (requests.RequestException, OSError):
+        return "unavailable"
+
+
+def _probe_llm(session: requests.Session, cfg: dict, timeout: float) -> str:
+    """GET {llm_base_url}/models：HTTP 200 算 ok，否则（含连接失败）unavailable。"""
+    headers = {}
+    api_key = cfg.get("llm_api_key") or ""
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    try:
+        resp = session.get(
+            cfg["llm_base_url"].rstrip("/") + "/models",
+            headers=headers,
+            timeout=timeout,
+        )
+        return "ok" if resp.status_code == 200 else "unavailable"
+    except (requests.RequestException, OSError):
+        return "unavailable"
+
+
+# ------------------------------- 应用工厂 ---------------------------------- #
+def create_app(
+    config: dict | None = None,
+    *,
+    recorder=None,
+    evoice_client=None,
+    llm_call=None,
+) -> FastAPI:
+    """构造 FastAPI 应用；config/recorder/evoice_client/llm_call 均可注入以便单测。"""
+    cfg = config if config is not None else cfgmod.load_config()
+
+    # 默认录音器：按配置取设备与静音停止时长
+    if recorder is None:
+        def _default_recorder(max_seconds: float) -> bytes:
+            return record_wav(
+                max_seconds=max_seconds,
+                device=cfg.get("microphone_device"),
+                silence_stop_seconds=cfg.get("silence_stop_seconds", 2.0),
+            )
+
+        recorder = _default_recorder
+
+    # 默认 evoice 客户端：口令取自配置，不硬编码
+    if evoice_client is None:
+        evoice_client = evoice_mod.create_client(cfg)
+
+    app = FastAPI(title="voice_service", version="1.0")
+
+    # ------------------------------ GET /health ---------------------------- #
+    @app.get("/health")
+    def health() -> JSONResponse:
+        # 绕过环境代理（HTTP_PROXY/HTTPS_PROXY），直连本机回环地址
+        session = requests.Session()
+        session.trust_env = False
+        try:
+            llm_timeout = float(cfg.get("llm_timeout", _HEALTH_TIMEOUT))
+        except (TypeError, ValueError):
+            llm_timeout = _HEALTH_TIMEOUT
+        timeout = min(_HEALTH_TIMEOUT, llm_timeout)
+
+        # 两项探活各自包 try/except，单边异常不能让 /health 变 500
+        try:
+            evoice_status = _probe_evoice(session, cfg)
+        except Exception:
+            evoice_status = "unavailable"
+        try:
+            llm_status = _probe_llm(session, cfg, timeout)
+        except Exception:
+            llm_status = "unavailable"
+
+        return JSONResponse(
+            status_code=200,
+            content={"status": "ok", "evoice": evoice_status, "llm": llm_status},
+        )
+
+    # ----------------------------- POST /evaluate -------------------------- #
+    @app.post("/evaluate")
+    def evaluate(req: EvaluateRequest) -> JSONResponse:
+        try:
+            result = evaluate_card(
+                req.front_html,
+                req.back_html,
+                req.transcript,
+                config=cfg,
+                llm_call=llm_call,
+            )
+            return JSONResponse(status_code=200, content=result)
+        except AnswerExtractError as exc:
+            return _error(400, str(exc), "ANSWER_COUNT_MISMATCH")
+        except Exception as exc:  # 未预期异常统一 500
+            return _error(500, str(exc), "INTERNAL_ERROR")
+
+    # -------------------------- POST /record_and_evaluate ------------------ #
+    @app.post("/record_and_evaluate")
+    def record_and_evaluate(req: RecordAndEvaluateRequest) -> JSONResponse:
+        # 先做一次数量校验，避免白录音（不改变后续判分结果）
+        try:
+            extract_card(req.front_html, req.back_html)
+        except AnswerExtractError as exc:
+            return _error(400, str(exc), "ANSWER_COUNT_MISMATCH")
+
+        max_s = req.max_seconds if req.max_seconds is not None else cfg["max_record_seconds"]
+
+        # 1. 录音：RecorderError 或任意录音异常 → 503 RECORD_FAILED
+        try:
+            wav = recorder(max_s)
+        except Exception as exc:
+            return _error(503, str(exc) or "录音失败", "RECORD_FAILED")
+
+        # 2. 转写：鉴权失败 401 / 不可达 503 / 其它失败 502
+        try:
+            transcript = evoice_client.transcribe(wav)
+        except EvoiceAuthError as exc:
+            return _error(401, str(exc) or "evoice 鉴权失败", "AUTH_FAILED")
+        except EvoiceUnavailableError as exc:
+            return _error(503, str(exc) or "evoice 服务不可达", "SERVICE_UNAVAILABLE")
+        except EvoiceError as exc:
+            return _error(502, str(exc) or "evoice 转写失败", "TRANSCRIBE_FAILED")
+
+        # 3. 判分（extract_card 已在录音前校验过，正常不会抛 AnswerExtractError）
+        try:
+            result = evaluate_card(
+                req.front_html,
+                req.back_html,
+                transcript,
+                config=cfg,
+                llm_call=llm_call,
+            )
+            return JSONResponse(status_code=200, content=result)
+        except AnswerExtractError as exc:
+            return _error(400, str(exc), "ANSWER_COUNT_MISMATCH")
+        except Exception as exc:
+            return _error(500, str(exc), "INTERNAL_ERROR")
+
+    return app
+
+
+# --------------------------------- 入口 ------------------------------------ #
+def main() -> None:
+    """读取本地配置并启动 uvicorn（仅监听本机回环地址）。"""
+    import uvicorn
+
+    cfg = cfgmod.load_config()
+    app = create_app(cfg)
+    uvicorn.run(app, host=cfg["listen_host"], port=cfg["listen_port"], log_level="info")
+
+
+if __name__ == "__main__":
+    main()
