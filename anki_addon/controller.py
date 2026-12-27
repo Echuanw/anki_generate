@@ -8,6 +8,11 @@
   - 正面状态机（T9）：_front_state / reset_front_state / get_front_state，
     handle_js_message 处理 "av:front_toggle"，on_card_will_show 注入正面 UI，
     on_show_question 复位状态并推送 idle。
+  - 后台判分任务管理（T10 / F7）：TaskStore（以 (guid, ord) 为键缓存判分状态）、
+    TaskManager（提交判分任务，支持后台线程异步执行、结果缓存与失败回调）。
+  - 反面判分接线（T11 / F7）：模块级 TaskManager 单例（set_task_manager /
+    get_task_manager，延迟构造）、start_card_evaluation(card)、on_show_answer(card)
+    注入/更新单一容器 #av-back-box；正面开始录音时自动发起后台判分。
 
 约束：本模块顶层禁止 import aqt（测试环境无 aqt），需要 aqt 的逻辑一律延迟 import。
 """
@@ -15,9 +20,12 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 from pathlib import Path
 
+from . import back_ui
 from . import front_ui
+from .client import ServiceError
 
 log = logging.getLogger("anki_voice.controller")
 
@@ -120,8 +128,25 @@ def on_show_question(card) -> None:
 
 
 def on_show_answer(card) -> None:
-    """reviewer_did_show_answer 回调：反面逻辑属 T11，此处安全空操作。"""
-    pass
+    """reviewer_did_show_answer 回调：向反面注入/更新判分盒子（T11）。
+
+    读 TaskStore 缓存条目 → back_ui.resolve_display → render_box_html，
+    通过 mw.reviewer.web.eval 幂等替换单一容器 #av-back-box（不存在则追加到
+    #qa 容器，存在则替换其 outerHTML，绝不产生第二个盒子）。
+    非 Anki 环境（无 aqt/mw）静默返回。
+    """
+    try:
+        from aqt import mw  # 延迟 import：仅 Anki 内可用
+
+        if mw is None or getattr(mw, "reviewer", None) is None:
+            return
+        ctx = extract_card_context(card)
+        entry = get_task_manager().store.get(ctx["guid"], ctx["ord"])
+        state, result = back_ui.resolve_display(entry)
+        html = back_ui.render_box_html(state, 0.0, result)
+        _eval_back_box(html)
+    except Exception:  # noqa: BLE001  非 Anki 环境 / reviewer 未就绪时忽略
+        log.debug("on_show_answer：注入反面判分盒子失败（非 Anki 环境可忽略）")
 
 
 def handle_js_message(handled, message, context):
@@ -130,6 +155,8 @@ def handle_js_message(handled, message, context):
     - message 非 str 或不以 "av:" 开头 → 原样返回 handled；
     - "av:front_toggle"：idle/submitted → start（进入录音）；recording → stop（提交）；
       更新 _front_state 并返回 (True, {"ok": True, "state": 新状态})；
+      若本次进入 recording 且 context 携带 card，则发起后台判分任务
+      （缓存命中返回 False 不视为错误；异常吞掉不影响 UI）；
     - 其它 "av:xxx" → (True, {"ok": False, "error": f"unknown action: {message}"})。
     """
     global _front_state
@@ -138,6 +165,13 @@ def handle_js_message(handled, message, context):
         if action == "front_toggle":
             event = "start" if _front_state in ("idle", "submitted") else "stop"
             _front_state = front_ui.transition(_front_state, event)
+            if _front_state == "recording":
+                card = getattr(context, "card", None) if context is not None else None
+                if card is not None:
+                    try:
+                        start_card_evaluation(card)  # 返回 False（缓存命中）不算错误
+                    except Exception:  # noqa: BLE001  判分发起失败不影响 UI
+                        log.debug("front_toggle：发起后台判分失败（已忽略）")
             return (True, {"ok": True, "state": _front_state})
         return (True, {"ok": False, "error": f"unknown action: {message}"})
     return handled
@@ -171,5 +205,245 @@ def register_hooks(gui_hooks_obj) -> list:
             continue
         if fn not in lst:
             lst.append(fn)
-        registered.append(name)
+            registered.append(name)
     return registered
+
+
+# ---------------------------------------------------------------------------
+# 后台判分任务管理（T10 / F7）
+# ---------------------------------------------------------------------------
+
+class TaskStore:
+    """以 (guid, ord) 为键缓存判分任务状态与结果。
+
+    条目结构：
+      pending → {"status": "pending"}
+      ready   → {"status": "ready", "result": <判分 JSON dict>}
+      failed  → {"status": "failed", "code": str, "message": str}
+
+    线程安全：内部用一把锁保护读写（后台线程写、主线程读）。
+    """
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._data: dict = {}
+
+    @staticmethod
+    def _key(guid, ord_) -> str:
+        return f"{guid}:{ord_}"
+
+    def get(self, guid, ord_) -> dict | None:
+        """返回条目副本；不存在返回 None。"""
+        with self._lock:
+            entry = self._data.get(self._key(guid, ord_))
+            return dict(entry) if entry is not None else None
+
+    def set_pending(self, guid, ord_) -> None:
+        with self._lock:
+            self._data[self._key(guid, ord_)] = {"status": "pending"}
+
+    def set_ready(self, guid, ord_, result: dict) -> None:
+        with self._lock:
+            self._data[self._key(guid, ord_)] = {"status": "ready", "result": result}
+
+    def set_failed(self, guid, ord_, code: str, message: str) -> None:
+        with self._lock:
+            self._data[self._key(guid, ord_)] = {
+                "status": "failed",
+                "code": code,
+                "message": message,
+            }
+
+    def is_active(self, guid, ord_) -> bool:
+        """pending / ready 视为活跃（True）；failed / 不存在视为非活跃（False）。"""
+        with self._lock:
+            entry = self._data.get(self._key(guid, ord_))
+        if entry is None:
+            return False
+        return entry.get("status") in ("pending", "ready")
+
+    def clear(self) -> None:
+        with self._lock:
+            self._data.clear()
+
+
+class TaskManager:
+    """提交并管理后台判分任务。
+
+    - submit() 命中活跃缓存（pending/ready）时直接返回 False，不重复请求；
+    - 否则 set_pending 并执行判分：run_async=True 用后台守护线程，False 同步执行；
+    - 成功 → set_ready + on_update(guid, ord_, "ready", result)；
+    - ServiceError → set_failed；AUTH_FAILED 额外触发 on_auth_failed(err) 恰好一次
+      （不重试）；on_update(guid, ord_, "failed", 条目)；
+    - 其它异常 → 按 code="ERROR" 记失败，不向外抛出。
+    """
+
+    def __init__(
+        self,
+        client,
+        store: TaskStore | None = None,
+        on_update=None,
+        on_auth_failed=None,
+        run_async: bool = True,
+        max_seconds: float = 60,
+    ):
+        self.client = client
+        self.store = store if store is not None else TaskStore()
+        self.on_update = on_update
+        self.on_auth_failed = on_auth_failed
+        self.run_async = run_async
+        self.max_seconds = max_seconds
+
+    def submit(self, guid, ord_, front_html: str, back_html: str, max_seconds=None) -> bool:
+        """提交一次判分任务。
+
+        返回 True 表示已受理（新任务）；False 表示缓存命中（pending/ready），未重复请求。
+        """
+        if self.store.is_active(guid, ord_):
+            return False
+        self.store.set_pending(guid, ord_)
+        if self.run_async:
+            threading.Thread(
+                target=self._run,
+                args=(guid, ord_, front_html, back_html, max_seconds),
+                daemon=True,
+            ).start()
+        else:
+            self._run(guid, ord_, front_html, back_html, max_seconds)
+        return True
+
+    def _run(self, guid, ord_, front_html: str, back_html: str, max_seconds=None) -> None:
+        """执行体：调用服务判分并更新缓存与回调；任何异常不外泄。"""
+        ms = max_seconds if max_seconds is not None else self.max_seconds
+        try:
+            result = self.client.record_and_evaluate(front_html, back_html, ms)
+            self.store.set_ready(guid, ord_, result)
+            if self.on_update is not None:
+                self.on_update(guid, ord_, "ready", result)
+        except ServiceError as exc:
+            self.store.set_failed(guid, ord_, exc.code, exc.message)
+            if exc.code == "AUTH_FAILED" and self.on_auth_failed is not None:
+                self.on_auth_failed(exc)
+            if self.on_update is not None:
+                self.on_update(guid, ord_, "failed", self.store.get(guid, ord_))
+        except Exception as exc:  # noqa: BLE001  兜底：任何异常都记为失败，不抛出
+            log.warning("判分任务异常（guid=%s, ord=%s）：%s", guid, ord_, exc)
+            self.store.set_failed(guid, ord_, "ERROR", str(exc))
+            if self.on_update is not None:
+                self.on_update(guid, ord_, "failed", self.store.get(guid, ord_))
+
+
+# ---------------------------------------------------------------------------
+# 反面判分接线（T11 / F7）
+# ---------------------------------------------------------------------------
+
+_task_manager: "TaskManager | None" = None
+
+
+def set_task_manager(tm) -> None:
+    """设置模块级 TaskManager 单例；传 None 复位（测试用）。"""
+    global _task_manager
+    _task_manager = tm
+
+
+def get_task_manager():
+    """返回模块级 TaskManager 单例；首次调用时按配置延迟构造。
+
+    构造：VoiceServiceClient(service_url, timeout=request_timeout) +
+    TaskManager(client, on_update=..., on_auth_failed=..., run_async=True,
+    max_seconds=max_record_seconds)。
+    """
+    global _task_manager
+    if _task_manager is None:
+        from .client import VoiceServiceClient  # 延迟 import：避免测试期构造副作用
+
+        cfg = load_addon_config()
+        client = VoiceServiceClient(cfg["service_url"], timeout=cfg["request_timeout"])
+        _task_manager = TaskManager(
+            client,
+            on_update=_on_task_update,
+            on_auth_failed=_on_auth_failed,
+            run_async=True,
+            max_seconds=cfg["max_record_seconds"],
+        )
+    return _task_manager
+
+
+def start_card_evaluation(card, task_manager=None) -> bool:
+    """对当前卡发起一次后台判分任务。
+
+    返回 True 表示已受理；False 表示缓存命中（pending/ready），不视为错误。
+    """
+    ctx = extract_card_context(card)
+    tm = task_manager if task_manager is not None else get_task_manager()
+    return tm.submit(
+        ctx["guid"],
+        ctx["ord"],
+        ctx["front_html"],
+        ctx["back_html"],
+        max_seconds=load_addon_config()["max_record_seconds"],
+    )
+
+
+def _eval_back_box(html: str) -> None:
+    """把判分盒子 HTML 幂等注入当前 WebView（单一容器，绝不出现第二个盒子）。
+
+    #av-back-box 已存在 → 替换其 outerHTML；不存在 → 追加到 #qa 容器（兜底 body）。
+    调用方需自行处理异常；本函数假定 aqt 可用。
+    """
+    from aqt import mw  # 延迟 import：仅 Anki 内可用
+
+    if mw is None or getattr(mw, "reviewer", None) is None:
+        return
+    js = (
+        "(function(){var box=document.getElementById('av-back-box');"
+        "var html=" + json.dumps(html) + ";"
+        "if(box){box.outerHTML=html;return;}"
+        "var qa=document.getElementById('qa')||document.body;"
+        "qa.insertAdjacentHTML('beforeend',html);})();"
+    )
+    mw.reviewer.web.eval(js)
+
+
+def _on_task_update(guid, ord_, status: str, payload) -> None:
+    """TaskManager.on_update 真实实现：向反面推送最新盒子内容。
+
+    aqt 不可用（测试环境）时静默跳过，不报错。
+    """
+    try:
+        if status == "ready":
+            entry = {"status": "ready", "result": payload}
+        else:
+            entry = payload if isinstance(payload, dict) else {"status": "failed"}
+        state, result = back_ui.resolve_display(entry)
+        html = back_ui.render_box_html(state, 0.0, result)
+        _eval_back_box(html)
+    except Exception:  # noqa: BLE001  非 Anki 环境 / reviewer 未就绪时忽略
+        log.debug("on_task_update：推送反面更新失败（非 Anki 环境可忽略）")
+
+
+def _on_auth_failed(err) -> None:
+    """TaskManager.on_auth_failed 真实实现：弹提示请用户检查本地口令配置。
+
+    延迟 import aqt.utils（showInfo / tooltip），失败静默。
+    """
+    message = f"evoice 口令可能失效：{getattr(err, 'message', err)}，请检查本地口令配置。"
+    try:
+        from aqt import mw  # 延迟 import：仅 Anki 内可用
+
+        if mw is not None:
+            try:
+                from aqt.utils import showInfo  # 延迟 import
+
+                showInfo(message)
+                return
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                from aqt.utils import tooltip
+
+                tooltip(message)
+            except Exception:  # noqa: BLE001
+                pass
+    except Exception:  # noqa: BLE001  非 Anki 环境时忽略
+        log.debug("on_auth_failed：弹提示失败（非 Anki 环境可忽略）")
