@@ -34,6 +34,7 @@ def record_wav(
     stream_factory: Optional[Callable[..., object]] = None,
     should_stop: Optional[Callable[[], bool]] = None,
     on_tick: Optional[Callable[[float], None]] = None,
+    on_block: Optional[Callable[[np.ndarray], None]] = None,
 ) -> bytes:
     """录音并返回 WAV 字节（PCM_16）。
 
@@ -91,6 +92,9 @@ def record_wav(
                 break  # 空块：流结束
             chunks.append(data)
             elapsed += block_seconds_actual
+
+            if on_block is not None:
+                on_block(data)
 
             rms = float(np.sqrt(np.mean(np.square(data, dtype=np.float64))))
             if rms < silence_threshold:

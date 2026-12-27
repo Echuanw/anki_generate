@@ -1,36 +1,41 @@
-"""本地判分 HTTP 服务（F5 / T7）。
+"""本地判分 HTTP 服务（F5 / T7 + T19 边录边转写）。
 
 常驻 127.0.0.1:18765 的 FastAPI 服务（契约见
 docs/语音判题/语音判题-架构设计.md 第 6.4、8 节）：
 
   GET  /health              -> {"status", "evoice", "llm"} 依赖探活
   POST /evaluate            -> 纯文本判分（跳过录音与转写）
-  POST /record_and_evaluate -> 一步完成：录音 → evoice 转写 → 判分（旧的兼容接口）
-  POST /record_start        -> 三步式第 1 步：录音并暂存 WAV（不转写、不判分），返回 {ok, discarded}
+  POST /record_and_evaluate -> 一步完成：录音 → 分片转写/合并 → 判分（旧的兼容接口）
+  POST /record_start        -> 三步式第 1 步：录音（边录边分片转写，后台串行），返回 {ok, discarded}
   POST /record_stop         -> 通知进行中的录音立即停止（按 request_id 匹配）
-  POST /record_submit       -> 三步式第 2 步：确认提交，对暂存 WAV 转写并判分（成功后删除暂存）
-  POST /record_discard      -> 三步式第 3 步（否）：丢弃暂存 WAV / 取消进行中的录音（不转写不判分）
+  POST /record_submit       -> 三步式第 2 步：确认提交，等待分片转写 → 合并 → 判分
+  POST /record_discard      -> 三步式第 3 步（否）：丢弃已提前转写的分片 / 取消进行中的录音
 
 依赖注入（便于单测）：
   create_app(config=None, *, recorder=None, evoice_client=None, llm_call=None)
     - config 为 None 时调用 config.load_config()；为 dict 时直接使用；
-    - recorder: callable(max_seconds, should_stop=None) -> WAV bytes；
-      should_stop 为无参可调用，返回 True 表示应立即停止录音；默认用 recorder.record_wav；
+    - recorder: callable(max_seconds, should_stop=None[, on_block=None]) -> WAV bytes；
+      支持 on_block 时（签名含该参数）录音期间边录边分片送转写；否则录音结束后
+      离线按 chunking.split_wav 切片（暂存到 submit 时才发送，点否不转写）；
     - evoice_client: 需有 .transcribe(wav_bytes) -> str；默认 evoice_client.create_client(cfg)；
-    - llm_call: 透传给 evaluator.evaluate_card 的 llm_call。
+    - llm_call: 透传给 evaluator.evaluate_card / chunking.merge_transcripts 的 llm_call。
 
 模块导入时不加载配置文件（缺 config.json 也能 import）；
 `python -m voice_service.server` 启动时读取本地配置并监听 listen_host:listen_port。
 """
 from __future__ import annotations
 
+import inspect
+import queue
 import threading
 
+import numpy as np
 import requests
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
+from voice_service import chunking
 from voice_service import config as cfgmod
 from voice_service import evoice_client as evoice_mod
 from voice_service.answer_extract import AnswerExtractError, extract_card
@@ -45,6 +50,10 @@ from voice_service.recorder import RecorderError, record_wav
 __all__ = ["create_app", "main"]
 
 _HEALTH_TIMEOUT = 3.0  # 探活超时上限（秒），实际取 min(3, llm_timeout)
+_RECORD_SR = 16000  # 录音采样率约定（录音器固定 16kHz 单声道）
+_CHUNK_SECONDS = 60.0
+_OVERLAP_SECONDS = 5.0
+_STEP_SECONDS = 55.0
 
 
 # ------------------------------- 请求模型 ---------------------------------- #
@@ -80,6 +89,62 @@ class RecordSubmitRequest(BaseModel):
 def _error(status_code: int, message: str, code: str) -> JSONResponse:
     """统一 JSON 错误响应：顶层必含 error 与 code 两个键。"""
     return JSONResponse(status_code=status_code, content={"error": message, "code": code})
+
+
+# --------------------------- 单次录音的分片状态 ----------------------------- #
+class _Recording:
+    """一次录音的分片缓冲 / 在途转写状态（线程安全，锁条件变量复用）。"""
+
+    def __init__(self) -> None:
+        self.cond = threading.Condition(threading.Lock())
+        self.blocks: list[np.ndarray] = []
+        self.total_frames = 0
+        self.next_idx = 0
+        self.texts: dict[int, str] = {}
+        self.errors: dict[int, Exception] = {}
+        self.pending = 0
+        self.discarded = False
+        self.windows: list[tuple[float, float]] = []
+        # 旧签名录音器（无 on_block）：暂存整段 WAV，submit 时才切片转写
+        self.offline_wav: bytes | None = None
+
+    def slice_frames(self, start_frame: int, end_frame: int):
+        """拼接 blocks 并取 [start_frame, end_frame) 帧；调用方需持 cond 锁。"""
+        parts: list[np.ndarray] = []
+        pos = 0
+        for b in self.blocks:
+            n = int(b.shape[0])
+            b_start, b_end = pos, pos + n
+            pos = b_end
+            if b_end <= start_frame:
+                continue
+            if b_start >= end_frame:
+                break
+            s = max(0, start_frame - b_start)
+            e = min(n, end_frame - b_start)
+            if e > s:
+                parts.append(b[s:e])
+        if not parts:
+            return None
+        return np.concatenate(parts, axis=0)
+
+    def wait_done(self) -> None:
+        with self.cond:
+            while self.pending > 0:
+                self.cond.wait()
+
+    def first_error(self):
+        with self.cond:
+            for i in sorted(self.errors):
+                return self.errors[i]
+            return None
+
+    def mark_discarded(self) -> None:
+        with self.cond:
+            self.discarded = True
+            self.texts.clear()
+            self.errors.clear()
+            self.cond.notify_all()
 
 
 # ------------------------------- 依赖探活 ---------------------------------- #
@@ -120,14 +185,15 @@ def create_app(
     """构造 FastAPI 应用；config/recorder/evoice_client/llm_call 均可注入以便单测。"""
     cfg = config if config is not None else cfgmod.load_config()
 
-    # 默认录音器：按配置取设备与静音停止时长
+    # 默认录音器：支持 on_block 流式回调（边录边转写）
     if recorder is None:
-        def _default_recorder(max_seconds: float, should_stop=None) -> bytes:
+        def _default_recorder(max_seconds: float, should_stop=None, on_block=None) -> bytes:
             return record_wav(
                 max_seconds=max_seconds,
                 device=cfg.get("microphone_device"),
                 silence_stop_seconds=cfg.get("silence_stop_seconds", 2.0),
                 should_stop=should_stop,
+                on_block=on_block,
             )
 
         recorder = _default_recorder
@@ -142,23 +208,179 @@ def create_app(
     record_lock = threading.Lock()
     stop_events: dict[str, threading.Event] = {}
     early_stops: set[str] = set()
-    # 三步式流程：record_start 录完暂存 WAV（不转写不判分），confirm 提交才处理，否直接丢弃
-    pending_wavs: dict[str, bytes] = {}
+    # 三步式流程：record_start 的录音状态（分片提前转写结果），confirm 提交才合并判分，否直接丢弃
+    pending_states: dict[str, _Recording] = {}
+    active_states: dict[str, _Recording] = {}
     discarded_ids: set[str] = set()
-    max_pending_wavs = 8
+    max_pending_states = 8
 
-    def _transcribe_and_score(wav: bytes, front_html: str, back_html: str) -> JSONResponse:
-        """转写 + 判分（/record_and_evaluate 与 /record_submit 共用的第 2、3 步）。"""
+    # 后台转写：单个串行 daemon 工作线程，不阻塞录音与请求线程
+    job_q: queue.Queue = queue.Queue()
+    worker_started = [False]
+
+    def _worker_loop() -> None:
+        while True:
+            item = job_q.get()
+            if item is None:
+                continue
+            state, idx, wav_bytes = item
+            try:
+                with state.cond:
+                    skip = state.discarded
+                if not skip:
+                    try:
+                        text = evoice_client.transcribe(wav_bytes)
+                    except Exception as exc:  # noqa: BLE001
+                        with state.cond:
+                            if not state.discarded:
+                                state.errors[idx] = exc
+                    else:
+                        with state.cond:
+                            if not state.discarded:
+                                state.texts[idx] = text
+            except Exception:  # noqa: BLE001 - 工作线程绝不能退出
+                pass
+            finally:
+                with state.cond:
+                    state.pending = max(0, state.pending - 1)
+                    state.cond.notify_all()
+
+    def _ensure_worker() -> None:
+        if worker_started[0]:
+            return
+        worker_started[0] = True
+        threading.Thread(
+            target=_worker_loop, name="voice-transcribe-worker", daemon=True
+        ).start()
+
+    def _enqueue(state: _Recording, idx: int, wav_bytes: bytes) -> None:
+        with state.cond:
+            if state.discarded:
+                return
+            state.pending += 1
+        job_q.put((state, idx, wav_bytes))
+        _ensure_worker()
+
+    def _dispatch(state: _Recording, idx: int, start_frame: int, end_frame: int) -> None:
+        """切出 [start_frame, end_frame) 帧 → WAV 字节 → 投递后台转写。"""
+        with state.cond:
+            if state.discarded:
+                return
+            frames = state.slice_frames(start_frame, end_frame)
+        if frames is None or frames.shape[0] == 0:
+            return
+        wav_bytes = chunking.wav_bytes_from_frames(frames, _RECORD_SR)
+        with state.cond:
+            if state.discarded:
+                return
+            state.windows.append((start_frame / _RECORD_SR, end_frame / _RECORD_SR))
+        _enqueue(state, idx, wav_bytes)
+
+    def _make_on_block(state: _Recording):
+        """录音块回调：累计音频，满一个完整窗口（60s，步长 55s）立即派发转写。"""
+
+        def _on_block(block) -> None:
+            arr = np.asarray(block)
+            with state.cond:
+                state.blocks.append(arr)
+                state.total_frames += int(arr.shape[0])
+            while True:
+                with state.cond:
+                    if state.discarded:
+                        return
+                    idx = state.next_idx
+                    start_frame = int(round(idx * _STEP_SECONDS * _RECORD_SR))
+                    end_frame = int(
+                        round((idx * _STEP_SECONDS + _CHUNK_SECONDS) * _RECORD_SR)
+                    )
+                    if state.total_frames < end_frame:
+                        return
+                    state.next_idx = idx + 1
+                _dispatch(state, idx, start_frame, end_frame)
+
+        return _on_block
+
+    def _finalize(state: _Recording) -> None:
+        """录音结束：补齐完整窗口，并按 5s 重叠切出尾片派发。"""
+        # 防御性补齐所有已满足终点的完整窗口
+        while True:
+            with state.cond:
+                if state.discarded:
+                    return
+                total = state.total_frames
+                idx = state.next_idx
+                start_frame = int(round(idx * _STEP_SECONDS * _RECORD_SR))
+                end_frame = int(
+                    round((idx * _STEP_SECONDS + _CHUNK_SECONDS) * _RECORD_SR)
+                )
+                if total < end_frame:
+                    break
+                state.next_idx = idx + 1
+            _dispatch(state, idx, start_frame, end_frame)
+
+        with state.cond:
+            if state.discarded:
+                return
+            total = state.total_frames
+            idx = state.next_idx
+        if total <= 0:
+            return
+        if idx == 0:
+            # 总时长 <= 60s（或尚未派发过完整窗口）：单片 [0, total]
+            _dispatch(state, 0, 0, total)
+            return
+        prev_end = int(
+            round(((idx - 1) * _STEP_SECONDS + _CHUNK_SECONDS) * _RECORD_SR)
+        )
+        tail_start = int(round(idx * _STEP_SECONDS * _RECORD_SR))
+        if total > prev_end and tail_start < total:
+            _dispatch(state, idx, tail_start, total)
+
+    def _enqueue_offline(state: _Recording, wav: bytes) -> None:
+        """旧签名录音器返回整段 WAV：离线按重叠窗口切片后逐片入队。"""
         try:
-            transcript = evoice_client.transcribe(wav)
-        except EvoiceAuthError as exc:
-            return _error(401, str(exc) or "evoice 鉴权失败", "AUTH_FAILED")
-        except EvoiceUnavailableError as exc:
-            return _error(503, str(exc) or "evoice 服务不可达", "SERVICE_UNAVAILABLE")
-        except EvoiceError as exc:
-            return _error(502, str(exc) or "evoice 转写失败", "TRANSCRIBE_FAILED")
+            parts = chunking.split_wav(wav)
+        except ValueError:
+            parts = [wav]
+        for i, part in enumerate(parts):
+            _enqueue(state, i, part)
+
+    def _recorder_accepts_on_block(rec) -> bool:
+        try:
+            return "on_block" in inspect.signature(rec).parameters
+        except (TypeError, ValueError):
+            return False
+
+    def _transcribe_error_response(err: Exception) -> JSONResponse:
+        if isinstance(err, EvoiceAuthError):
+            return _error(401, str(err) or "evoice 鉴权失败", "AUTH_FAILED")
+        if isinstance(err, EvoiceUnavailableError):
+            return _error(503, str(err) or "evoice 服务不可达", "SERVICE_UNAVAILABLE")
+        return _error(502, str(err) or "evoice 转写失败", "TRANSCRIBE_FAILED")
+
+    def _finish_evaluation(
+        state: _Recording, front_html: str, back_html: str
+    ) -> JSONResponse:
+        """等待该录音所有分片转写完成 → 多片时合并 → 判分。"""
+        with state.cond:
+            offline = state.offline_wav
+            state.offline_wav = None
+        if offline is not None:
+            _enqueue_offline(state, offline)
+
+        state.wait_done()
+        err = state.first_error()
+        if err is not None:
+            return _transcribe_error_response(err)
+
+        with state.cond:
+            fragments = [state.texts[i] for i in sorted(state.texts)]
+            windows = list(state.windows) or None
 
         try:
+            transcript = chunking.merge_transcripts(
+                fragments, llm_call=llm_call, config=cfg, windows=windows
+            )
             result = evaluate_card(
                 front_html,
                 back_html,
@@ -169,8 +391,14 @@ def create_app(
             return JSONResponse(status_code=200, content=result)
         except AnswerExtractError as exc:
             return _error(400, str(exc), "ANSWER_COUNT_MISMATCH")
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             return _error(500, str(exc), "INTERNAL_ERROR")
+
+    def _transcribe_and_score(wav: bytes, front_html: str, back_html: str) -> JSONResponse:
+        """转写 + 判分（兼容旧单元调用；离线单段 WAV 路径）。"""
+        state = _Recording()
+        _enqueue_offline(state, wav)
+        return _finish_evaluation(state, front_html, back_html)
 
     # ------------------------------ GET /health ---------------------------- #
     @app.get("/health")
@@ -241,16 +469,17 @@ def create_app(
     # ----------------------------- POST /record_start ---------------------- #
     @app.post("/record_start")
     def record_start(req: RecordStartRequest) -> JSONResponse:
-        """三步式第 1 步：录音并暂存 WAV（阻塞到录音结束；不转写、不判分）。
+        """三步式第 1 步：录音（边录边分片转写，不调用判分大模型）。
 
-        - 录音结束（静音自动停 / 达上限 / /record_stop）后把 WAV 暂存在内存中，
-          等待 /record_submit 提交或 /record_discard 丢弃；
-        - 期间被 /record_discard 取消：不暂存，返回 {"ok": True, "discarded": True}；
+        - 录音期间满 60s 立即把切片送后台转写（5s 重叠、步长 55s）；
+        - 录音结束补送重叠尾片，状态暂存等待 /record_submit 合并判分或 /record_discard 丢弃；
+        - 被 /record_discard 取消：不暂存，返回 {"ok": True, "discarded": True}；
         - 录音失败：503 {"error", "code": "RECORD_FAILED"}。
         """
         rid = req.request_id
         max_s = req.max_seconds if req.max_seconds is not None else cfg["max_record_seconds"]
         stop_event = threading.Event()
+        state = _Recording()
         with record_lock:
             if rid in discarded_ids:
                 # 丢弃请求先到（用户刚开始录音就取消/翻面/切卡）：直接放弃，不开麦
@@ -260,14 +489,21 @@ def create_app(
             if rid in early_stops:
                 early_stops.discard(rid)
                 stop_event.set()
-            pending_wavs.pop(rid, None)
+            pending_states.pop(rid, None)
+            active_states[rid] = state
 
         def _should_stop() -> bool:
             return stop_event.is_set()
 
+        use_stream = _recorder_accepts_on_block(recorder)
+        on_block = _make_on_block(state) if use_stream else None
+
         try:
             try:
-                wav = recorder(max_s, should_stop=_should_stop)
+                if use_stream:
+                    wav = recorder(max_s, should_stop=_should_stop, on_block=on_block)
+                else:
+                    wav = recorder(max_s, should_stop=_should_stop)
             finally:
                 with record_lock:
                     if stop_events.get(rid) is stop_event:
@@ -275,51 +511,72 @@ def create_app(
         except Exception as exc:
             with record_lock:
                 discarded_ids.discard(rid)
+                if active_states.get(rid) is state:
+                    active_states.pop(rid, None)
+            state.mark_discarded()
             return _error(503, str(exc) or "录音失败", "RECORD_FAILED")
 
         with record_lock:
+            if active_states.get(rid) is state:
+                active_states.pop(rid, None)
             if rid in discarded_ids:
                 discarded_ids.discard(rid)
+                state_discarded = True
+            else:
+                state_discarded = state.discarded
+            if state_discarded:
+                state.mark_discarded()
                 return JSONResponse(status_code=200, content={"ok": True, "discarded": True})
-            pending_wavs[rid] = wav
-            while len(pending_wavs) > max_pending_wavs:
-                pending_wavs.pop(next(iter(pending_wavs)))
+            if use_stream:
+                _finalize(state)
+            else:
+                # 旧签名录音器：submit 时才切片转写（点否不花转写算力）
+                state.offline_wav = wav
+            pending_states[rid] = state
+            while len(pending_states) > max_pending_states:
+                pending_states.pop(next(iter(pending_states)))
         return JSONResponse(status_code=200, content={"ok": True, "discarded": False})
 
     # ----------------------------- POST /record_submit --------------------- #
     @app.post("/record_submit")
     def record_submit(req: RecordSubmitRequest) -> JSONResponse:
-        """三步式第 2 步（是）：对暂存的 WAV 转写并判分；暂存音频一次性消费。"""
+        """三步式第 2 步（是）：等待提前转写完成 → 合并 → 判分；暂存一次性消费。"""
         try:
             extract_card(req.front_html, req.back_html)
         except AnswerExtractError as exc:
             return _error(400, str(exc), "ANSWER_COUNT_MISMATCH")
 
         with record_lock:
-            wav = pending_wavs.pop(req.request_id, None)
-        if wav is None:
+            state = pending_states.pop(req.request_id, None)
+        if state is None:
             return _error(409, "没有待提交的录音（可能已丢弃或已提交）", "NO_RECORDING")
-        return _transcribe_and_score(wav, req.front_html, req.back_html)
+        return _finish_evaluation(state, req.front_html, req.back_html)
 
     # ----------------------------- POST /record_discard -------------------- #
     @app.post("/record_discard")
     def record_discard(req: StopRecordingRequest) -> JSONResponse:
-        """三步式（否）：丢弃暂存 WAV；若仍在录音则同时置位停止事件并标记丢弃。
+        """三步式（否）：丢弃已提前转写的分片与暂存状态；仍在录音则停止并标记丢弃。
 
-        幂等；不触发转写与判分。
+        幂等；不触发合并与判分。
         """
         rid = req.request_id
         with record_lock:
             ev = stop_events.get(rid)
             if ev is not None:
                 ev.set()
-            removed = pending_wavs.pop(rid, None) is not None
+            pending = pending_states.pop(rid, None)
+            active = active_states.get(rid)
             if len(discarded_ids) >= 128:
                 discarded_ids.clear()
             discarded_ids.add(rid)
+        if pending is not None:
+            pending.mark_discarded()
+        if active is not None:
+            active.mark_discarded()
+        discarded = bool(pending is not None or ev is not None or active is not None)
         return JSONResponse(
             status_code=200,
-            content={"ok": True, "discarded": bool(removed or ev is not None)},
+            content={"ok": True, "discarded": discarded},
         )
 
     # -------------------------- POST /record_and_evaluate ------------------ #
@@ -347,18 +604,29 @@ def create_app(
         def _should_stop() -> bool:
             return bool(stop_event is not None and stop_event.is_set())
 
+        state = _Recording()
+        use_stream = _recorder_accepts_on_block(recorder)
+        on_block = _make_on_block(state) if use_stream else None
+
         try:
             try:
-                wav = recorder(max_s, should_stop=_should_stop)
+                if use_stream:
+                    wav = recorder(max_s, should_stop=_should_stop, on_block=on_block)
+                else:
+                    wav = recorder(max_s, should_stop=_should_stop)
             finally:
                 if req.request_id:
                     with record_lock:
                         stop_events.pop(req.request_id, None)
         except Exception as exc:
+            state.mark_discarded()
             return _error(503, str(exc) or "录音失败", "RECORD_FAILED")
 
-        # 2/3. 转写 + 判分
-        return _transcribe_and_score(wav, req.front_html, req.back_html)
+        # 2/3. 分片转写（流式已提前派发；旧签名在此离线切片入队）→ 合并 → 判分
+        if not use_stream:
+            _enqueue_offline(state, wav)
+        _finalize(state)
+        return _finish_evaluation(state, req.front_html, req.back_html)
 
     return app
 

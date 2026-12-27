@@ -242,3 +242,44 @@ def test_invalid_parameters_raise_value_error():
         record_wav(stream_factory=_factory(holder, []), max_seconds=0)
     with pytest.raises(ValueError):
         record_wav(stream_factory=_factory(holder, []), silence_stop_seconds=0)
+
+
+# ------------------------- T19：on_block 流式回调 ------------------------- #
+def test_on_block_receives_each_block_in_order_before_stop():
+    holder = []
+    tones = [_tone() for _ in range(3)]
+    blocks = tones + [_silence() for _ in range(20)]
+    seen = []
+
+    def on_block(b):
+        seen.append(np.array(b, copy=True))
+
+    wav = record_wav(
+        stream_factory=_factory(holder, blocks),
+        silence_stop_seconds=0.5,
+        max_seconds=10.0,
+        silence_threshold=0.006,
+        block_seconds=BLOCK,
+        on_block=on_block,
+    )
+    assert len(seen) == holder[0].reads, "每个 read 块都应回调一次 on_block（含最后一块）"
+    assert len(seen) >= 3
+    for got, exp in zip(seen[:3], tones):
+        assert got.shape == exp.shape and got.dtype == np.float32
+        assert np.allclose(got, exp)
+    data, sr, info = _read_wav(wav)
+    assert info.frames == sum(x.shape[0] for x in seen)
+    assert np.allclose(np.concatenate([x.reshape(-1) for x in seen]), data, atol=1e-4)
+
+
+def test_on_block_optional_default_unchanged():
+    holder = []
+    blocks = [_tone() for _ in range(3)] + [_silence() for _ in range(20)]
+    wav = record_wav(
+        stream_factory=_factory(holder, blocks),
+        silence_stop_seconds=0.5,
+        max_seconds=10.0,
+        silence_threshold=0.006,
+        block_seconds=BLOCK,
+    )
+    assert wav[:4] == b"RIFF" and holder[0].closed is True
