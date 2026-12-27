@@ -82,12 +82,18 @@ def extract_card_context(card) -> dict:
 # ---------------------------------------------------------------------------
 
 _front_state: str = "idle"
+# 当前正面正在录音/展示的卡片键（guid:ord），用于判断后台任务回调是否属于当前卡
+_front_card_key: str | None = None
+# 当前是否已翻到反面（on_show_question=False / on_show_answer=True）。
+# 后台任务完成时若仍在正面，绝不向正面注入反面判分盒（会剧透），只更新正面状态。
+_showing_answer: bool = False
 
 
 def reset_front_state() -> None:
-    """复位正面状态为 idle。"""
-    global _front_state
+    """复位正面状态为 idle（并清除当前卡键）。"""
+    global _front_state, _front_card_key
     _front_state = "idle"
+    _front_card_key = None
 
 
 def get_front_state() -> str:
@@ -112,20 +118,14 @@ def on_card_will_show(html: str, card, context: str) -> str:
 
 
 def on_show_question(card) -> None:
-    """reviewer_did_show_question 回调：复位正面状态并推送 idle。
+    """reviewer_did_show_question 回调：复位正面状态并推送 idle（当前处于正面）。
 
     aqt/mw 延迟 import；测试环境无 aqt 时安全跳过。
     """
+    global _showing_answer
+    _showing_answer = False
     reset_front_state()
-    try:
-        from aqt import mw  # 延迟 import：仅 Anki 内可用
-
-        if mw is not None and getattr(mw, "reviewer", None) is not None:
-            mw.reviewer.web.eval(
-                'window.__avFrontSetState && window.__avFrontSetState("idle", 0);'
-            )
-    except Exception:  # noqa: BLE001  非 Anki 环境 / reviewer 未就绪时忽略
-        log.debug("on_show_question：推送 idle 状态失败（非 Anki 环境可忽略）")
+    _push_front_state("idle", 0.0)
 
 
 def on_show_answer(card) -> None:
@@ -136,6 +136,8 @@ def on_show_answer(card) -> None:
     #qa 容器，存在则替换其 outerHTML，绝不产生第二个盒子）。
     非 Anki 环境（无 aqt/mw）静默返回。
     """
+    global _showing_answer
+    _showing_answer = True
     try:
         from aqt import mw  # 延迟 import：仅 Anki 内可用
 
@@ -158,12 +160,12 @@ def handle_js_message(handled, message, context):
 
     - message 非 str 或不以 "av:" 开头 → 原样返回 handled；
     - "av:front_toggle"：idle/submitted → start（进入录音）；recording → stop（提交）；
-      更新 _front_state 并返回 (True, {"ok": True, "state": 新状态})；
-      若本次进入 recording 且 context 携带 card，则发起后台判分任务
-      （缓存命中返回 False 不视为错误；异常吞掉不影响 UI）；
+      更新 _front_state，并把新状态推送到正面 WebView（指示灯/按钮/「正在录音…」计时）；
+      若本次进入 recording 且 context 携带 card，则发起后台判分任务（并记录当前卡键）；
+      若是 recording → stop（再次点击/按 V），则在后台通知服务立即停止录音；
     - 其它 "av:xxx" → (True, {"ok": False, "error": f"unknown action: {message}"})。
     """
-    global _front_state
+    global _front_state, _front_card_key
     if isinstance(message, str) and message.startswith("av:"):
         action = message[3:]
         if action == "front_toggle":
@@ -173,6 +175,11 @@ def handle_js_message(handled, message, context):
             if _front_state == "recording":
                 if card is not None:
                     try:
+                        ctx = extract_card_context(card)
+                        _front_card_key = TaskStore._key(ctx["guid"], ctx["ord"])
+                    except Exception:  # noqa: BLE001  读卡失败不影响 UI
+                        log.debug("front_toggle：读取卡片上下文失败（已忽略）")
+                    try:
                         start_card_evaluation(card)  # 返回 False（缓存命中）不算错误
                     except Exception:  # noqa: BLE001  判分发起失败不影响 UI
                         log.debug("front_toggle：发起后台判分失败（已忽略）")
@@ -181,6 +188,7 @@ def handle_js_message(handled, message, context):
                     _request_stop(card)  # 再次点击＝手动停止录音，通知服务立即收尾
                 except Exception:  # noqa: BLE001  通知失败不影响 UI
                     log.debug("front_toggle：通知停止录音失败（已忽略）")
+            _push_front_state(_front_state, 0.0)
             return (True, {"ok": True, "state": _front_state})
         return (True, {"ok": False, "error": f"unknown action: {message}"})
     return handled
@@ -482,6 +490,28 @@ def _run_on_main(fn) -> bool:
         return False
 
 
+def _push_front_state(state: str, elapsed: float = 0.0) -> None:
+    """把正面状态推送到正面 WebView（指示灯 / 按钮 / 「正在录音…」文案 / 计时）。
+
+    经 _run_on_main 调度到主线程执行；非 Anki 环境静默跳过。
+    """
+    js = (
+        "window.__avFrontSetState && window.__avFrontSetState("
+        + json.dumps(str(state)) + ", " + repr(float(elapsed)) + ");"
+    )
+
+    def _do() -> None:
+        try:
+            from aqt import mw  # 延迟 import：仅 Anki 内可用
+
+            if mw is not None and getattr(mw, "reviewer", None) is not None:
+                mw.reviewer.web.eval(js)
+        except Exception:  # noqa: BLE001  非 Anki 环境 / reviewer 未就绪时忽略
+            log.debug("_push_front_state：推送正面状态失败（非 Anki 环境可忽略）")
+
+    _run_on_main(_do)
+
+
 def _eval_back_box_now(html: str) -> None:
     """主线程实际执行体：把判分盒子 HTML 幂等写入当前 WebView。
 
@@ -510,15 +540,34 @@ def _eval_back_box(html: str) -> None:
 
 
 def _on_task_update(guid, ord_, status: str, payload) -> None:
-    """TaskManager.on_update 真实实现：向反面推送最新盒子内容。
+    """TaskManager.on_update 真实实现：根据当前所处页面更新正面状态 / 反面盒子。
 
-    aqt 不可用（测试环境）时静默跳过，不报错。
+    - 仅当已翻到反面（_showing_answer=True）才向 WebView 注入反面判分盒，
+      避免用户还在正面时把结果直接显示在正面（剧透）；
+    - 若仍在正面且该卡仍在录音（如静音自动停/达上限）：ready → 推 submitted，
+      failed → 复位 idle（可重录），计时随状态推送停止；
+    - aqt 不可用（测试环境）时静默跳过，不报错。
     """
+    global _front_state
     try:
         if status == "ready":
             entry = {"status": "ready", "result": payload}
         else:
             entry = payload if isinstance(payload, dict) else {"status": "failed"}
+
+        # 正面状态收尾（当前卡且仍在 recording 时才动正面）
+        if status in ("ready", "failed") and _front_state == "recording" \
+                and _front_card_key == TaskStore._key(guid, ord_):
+            if status == "failed":
+                reset_front_state()
+                _push_front_state("idle", 0.0)
+            else:
+                _front_state = "submitted"
+                _push_front_state("submitted", 0.0)
+
+        if not _showing_answer:
+            return
+
         state, result = back_ui.resolve_display(entry)
         if state == "error":
             html = back_ui.render_box_html(state, 0.0, None, result)

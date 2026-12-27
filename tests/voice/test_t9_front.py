@@ -113,6 +113,9 @@ def test_front_markup_contains_button():
     assert 'id="av-front-btn"' in html
     assert "语音作答" in html
     assert 'data-state="idle"' in html
+    # 状态文案与计时元素（录音中显示「正在录音…」+ 实时计时）
+    assert 'id="av-front-status"' in html
+    assert 'id="av-front-timer"' in html
 
 
 def test_front_script_contains_required_bits():
@@ -125,6 +128,17 @@ def test_front_script_contains_required_bits():
     assert '"v"' in js or "'v'" in js or "V" in js
     for word in ("expected", "verdict"):
         assert word not in js.lower(), f"正面脚本不应包含剧透字段 {word}"
+
+
+def test_front_script_has_status_and_running_timer():
+    """录音中必须显示「正在录音…」状态文案并自走计时（setInterval）。"""
+    js = front_ui.build_front_script("v")
+    assert "av-front-status" in js
+    assert "av-front-timer" in js
+    assert "setInterval" in js and "clearInterval" in js
+    assert "停止" in js
+    assert "正在录音…" in js
+    assert "作答已记录，翻面查看判分" in js
 
 
 # ------------------------------ 控制器 ----------------------------------- #

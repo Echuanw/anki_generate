@@ -84,12 +84,13 @@ def should_trigger_hotkey(reviewer_state: str) -> bool:
 
 
 def build_front_markup() -> str:
-    """返回注入正面的 HTML 片段（录音按钮 + 指示灯 + 计时）。"""
+    """返回注入正面的 HTML 片段（录音按钮 + 指示灯 + 状态文案 + 计时）。"""
     return (
         '<div id="av-front" data-state="idle" style="margin-top:12px;text-align:center;">'
         '<span id="av-front-led" style="display:inline-block;width:10px;height:10px;'
         'border-radius:50%;background:gray;margin-right:6px;"></span>'
         '<button id="av-front-btn" type="button">语音作答</button>'
+        '<span id="av-front-status" style="margin-left:8px;"></span>'
         '<span id="av-front-timer" style="margin-left:8px;">00:00</span>'
         "</div>"
     )
@@ -100,17 +101,22 @@ def build_front_script(hotkey: str = "v") -> str:
 
     - 绑定 #av-front-btn 点击 → pycmd("av:front_toggle")；
     - document keydown：快捷键（默认 v）仅在问题态且焦点不在输入框时触发同一 pycmd；
-    - window.__avFrontSetState(state, elapsed)：供控制器 web.eval 推送状态更新。
+    - window.__avFrontSetState(state, elapsed)：供控制器 web.eval 推送状态更新：
+        idle      → 指示灯灰、按钮「语音作答」、清空状态文案、计时归零；
+        recording → 指示灯红、按钮「停止」、状态「正在录音…」，内部定时器每 0.2s 刷新计时；
+        submitted → 指示灯绿、按钮禁用、状态「作答已记录，翻面查看判分」、计时冻结。
     """
     hotkey = str(hotkey or "v").lower()
     return """(function() {
   var HOTKEY = "__HOTKEY__";
-  var LABELS = {
-    idle: "语音作答",
-    recording: "正在录音… 点击停止",
+  var LED_COLORS = { idle: "gray", recording: "red", submitted: "green" };
+  var STATUS_TEXT = {
+    idle: "",
+    recording: "正在录音…",
     submitted: "作答已记录，翻面查看判分"
   };
-  var LED_COLORS = { idle: "gray", recording: "red", processing: "blue", submitted: "green" };
+  var _timerHandle = null;
+  var _startTs = null;
 
   function fmt(sec) {
     if (sec < 0) { sec = 0; }
@@ -120,27 +126,56 @@ def build_front_script(hotkey: str = "v") -> str:
     return (m < 10 ? "0" + m : "" + m) + ":" + (s < 10 ? "0" + s : "" + s);
   }
 
+  function elapsedNow() {
+    if (_startTs === null) { return 0; }
+    return Math.max(0, (Date.now() - _startTs) / 1000);
+  }
+
+  function stopTicker() {
+    if (_timerHandle !== null) { clearInterval(_timerHandle); _timerHandle = null; }
+  }
+
+  function startTicker() {
+    stopTicker();
+    _startTs = Date.now();
+    var timer = document.getElementById("av-front-timer");
+    if (timer) { timer.textContent = fmt(0); }
+    _timerHandle = setInterval(function() {
+      var el = document.getElementById("av-front-timer");
+      if (el) { el.textContent = fmt(elapsedNow()); }
+    }, 200);
+  }
+
   function setState(state, elapsed) {
     var btn = document.getElementById("av-front-btn");
     var led = document.getElementById("av-front-led");
     var timer = document.getElementById("av-front-timer");
+    var status = document.getElementById("av-front-status");
     var box = document.getElementById("av-front");
     if (box) { box.setAttribute("data-state", state); }
+
+    if (state === "recording") {
+      startTicker();
+    } else {
+      stopTicker();
+      var finalElapsed = (typeof elapsed === "number" && elapsed > 0) ? elapsed : elapsedNow();
+      if (timer) {
+        timer.textContent = (state === "submitted") ? fmt(finalElapsed) : "00:00";
+      }
+      _startTs = null;
+    }
+
     if (btn) {
       if (state === "recording") {
         btn.textContent = "停止";
+        btn.disabled = false;
       } else {
-        btn.textContent = LABELS.idle;
+        btn.textContent = "语音作答";
+        btn.disabled = (state === "submitted");
       }
-      btn.disabled = (state === "submitted");
     }
     if (led) { led.style.background = LED_COLORS[state] || "gray"; }
-    if (timer) {
-      timer.textContent = (state === "idle") ? "00:00" : fmt(elapsed || 0);
-      if (state === "recording") {
-        timer.textContent = fmt(elapsed || 0);
-      }
-    }
+    if (status) { status.textContent = (state in STATUS_TEXT) ? STATUS_TEXT[state] : ""; }
   }
   window.__avFrontSetState = setState;
 
