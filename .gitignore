@@ -13,3 +13,7 @@ Thumbs.db
 .DS_Store
 
 .workbuddy/
+
+# 语音判题：本地口令配置与执行宿主审计日志不入库
+voice_service/config.json
+tools/logs/
