@@ -6,7 +6,7 @@
   - HTTP 服务真实依赖端到端（/evaluate 真实 LLM；/record_and_evaluate 真实 evoice 转写 + 真实 LLM）
   - evoice 鉴权失效 → AUTH_FAILED（真实 evoice 401，单次失败后立即用正确口令复位计数）
   - 零卡片改动（git diff 对照）
-用法：.venv-voice/Scripts/python.exe tools/acceptance_t13.py
+用法：.venv/Scripts/python.exe tools/acceptance_t13.py
 """
 from __future__ import annotations
 

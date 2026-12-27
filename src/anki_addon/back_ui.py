@@ -186,7 +186,7 @@ def _error_text(error) -> str:
         code = str(error.get("code") or "")
         message = str(error.get("message") or "")
         if code == "SERVICE_UNAVAILABLE":
-            return "判分服务未启动，请先运行 scripts\\start_service.bat"
+            return "判分服务未启动，请先运行 scripts\\voice_start_service.bat"
         if code == "AUTH_FAILED":
             return "evoice 口令失效，请检查本地口令配置"
         if code == "RECORD_FAILED":

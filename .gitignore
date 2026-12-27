@@ -4,7 +4,6 @@ output/
 
 # 虚拟环境与 Python 缓存
 .venv/
-.venv-voice/
 __pycache__/
 *.py[cod]
 .pytest_cache/

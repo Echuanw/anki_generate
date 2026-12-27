@@ -8,6 +8,14 @@ dependencies = [
     "genanki>=0.13",
     "PyYAML>=6.0",
     "beautifulsoup4>=4.12",
+    # 语音判题服务（voice_service）依赖
+    "fastapi",
+    "uvicorn",
+    "requests",
+    "sounddevice",
+    "soundfile",
+    "numpy",
+    "httpx",
 ]
 
 [tool.uv]

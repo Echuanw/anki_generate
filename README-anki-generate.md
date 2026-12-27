@@ -131,9 +131,29 @@
 
 ---
 
-## 4. 日常操作 SOP（人工）
+## 4. 批处理脚本 `scripts\anki_generate.bat`
 
-1. **双击 `run_daily.bat`**（等价 `uv run python build.py`）：为有更新的章节生成全量 apkg + 直接提交快照 + 打开 `output\report_all.txt` 即止，不自动打开 apkg。
+- **位置/名称**：`scripts\anki_generate.bat`（原根目录 `run_daily.bat`，2026-12-27 移入 `scripts\` 并改名；纯 ASCII、UTF-8 无 BOM + CRLF，双击运行）。
+- **用途**：一键生成卡片包（等价于在项目根目录执行 `uv run python build.py`）：为有更新的章节出包 + 直接提交快照 + 打开 `output\report_all.txt`；**不自动打开 apkg**，不弹任何交互确认。
+- **执行步骤**：
+  1. 定位项目根：取脚本所在目录的上一级（`%~dp0..`）并 `cd` 进去；设置 `PYTHONIOENCODING=utf-8`，以及 `REPORT=output\report_all.txt`、`PKGLIST=output\generated_packages.txt`。
+  2. 检查 `uv`：PATH 里找不到则报 `[ERROR] uv not found ...`，退出码记 1 并跳到收尾。
+  3. 删除上一次的 `output\generated_packages.txt`，避免残留旧清单。
+  4. 执行 `uv run python build.py %*`（所有参数原样透传），记录退出码。
+  5. 按退出码打印结果说明：`0` 正常（未更新章节已跳过）；`2` 至少一个文档失败（看报告「错误明细」）；其它 运行未成功，并列出常见原因。
+  6. 检查 `output\report_all.txt`：不存在（全部文档失败时不会生成）则提示并跳到收尾。
+  7. 递归查找 `output\delete_list_*.txt`：存在则打印 `[NOTE]` 提示并列出文件名，提醒手动导入 apkg 后按清单核对删旧卡。
+  8. 若环境变量 `ANKI_AUTO=1`：打印 `[AUTO] skipped opening the report and exiting now.`，直接以 build 的退出码退出（供计划任务使用）。
+  9. 否则用系统默认程序打开 `output\report_all.txt`，并提示 apkg 在 `output\` 目录需手动分批导入。
+  10. 收尾：打印「快照已在生成后直接提交；导入 apkg 后按删除清单删旧卡，再同步 AnkiWeb」，等待 2 秒（`ping -n 3 127.0.0.1` 纯延时）后自动关窗；双击启动时用 `EXIT` 关闭窗口，在已有终端里用 `EXIT /B` 只退出脚本、不关终端。
+- **参数透传**：`scripts\anki_generate.bat --dry-run`、`scripts\anki_generate.bat --full --chapter 第六章` 等（参数含义见第 6 节）。
+- **何时用**：笔记更新后需要重新出包时；首次使用前确认已安装 `uv`、`config\config-anki-generate.yaml` 的 `sources` 配置正确。
+
+---
+
+## 5. 日常操作 SOP（人工）
+
+1. **双击 `scripts\anki_generate.bat`**（等价 `uv run python build.py`，脚本步骤见第 4 节）：为有更新的章节生成全量 apkg + 直接提交快照 + 打开 `output\report_all.txt` 即止，不自动打开 apkg。
 2. **到 `output/` 手动逐个导入 apkg**（分批，避免多章同时导入报错），在 Anki 导入对话框点「导入」并保持默认选项。
 3. **按 `report_all.txt` / `delete_list_NN.txt` 的搜索式**核对并删除旧卡。
 4. **同步 AnkiWeb**。
@@ -142,7 +162,7 @@
 
 ---
 
-## 5. 命令行参数
+## 6. 命令行参数
 
 | 参数 | 作用 |
 |---|---|
@@ -155,11 +175,11 @@
 | `--force` | 忽略内容指纹判定强制重算；改了模板/渲染代码但 MD 未变时必须加 |
 | `--out` | 覆盖输出目录 |
 
-`run_daily.bat` 参数原样透传给 `build.py`，如 `run_daily.bat --full --chapter 第六章`。
+`scripts\anki_generate.bat` 参数原样透传给 `build.py`，如 `scripts\anki_generate.bat --full --chapter 第六章`。
 
 ---
 
-## 6. 输出产物
+## 7. 输出产物
 
 | 产物 | 生成条件 | 内容 |
 |---|---|---|
@@ -170,7 +190,7 @@
 
 ---
 
-## 7. 退出码
+## 8. 退出码
 
 | 码 | 含义 |
 |---|---|
@@ -182,7 +202,7 @@
 
 ---
 
-## 8. 关键稳定性约束
+## 9. 关键稳定性约束
 
 - **guid 不含内容 hash**：只由命名空间与标题派生，内容一改 guid 不变，导入才不会变重复卡。
 - **`model_id` / `id_salt` / `note_type` / `deck_prefix` / `tag_prefix` 一旦使用不得修改**：ID 漂移会让 Anki 新建重名笔记类型并切断更新链。

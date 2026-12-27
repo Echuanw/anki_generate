@@ -152,5 +152,5 @@ def test_requirements_and_venv_present():
     content = req.read_text(encoding="utf-8").lower()
     for pkg in ("fastapi", "uvicorn", "requests", "sounddevice", "soundfile", "pytest"):
         assert pkg in content, f"requirements.txt 应列出 {pkg}"
-    venv_py = ROOT / ".venv-voice" / "Scripts" / "python.exe"
-    assert venv_py.is_file(), "项目根 .venv-voice 应已用 uv venv 建好"
+    venv_py = ROOT / ".venv" / "Scripts" / "python.exe"
+    assert venv_py.is_file(), "项目根 .venv 应已用 uv venv 建好"

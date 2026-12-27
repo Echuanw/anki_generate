@@ -249,7 +249,7 @@ def _check_command(command: str) -> None:
     for m in re.finditer(r"\bpip3?\s+install\b", low):
         prefix = low[max(0, m.start() - 8) : m.start()]
         if "uv " not in prefix:
-            raise ToolError("禁止全局 pip install，请使用 `uv pip install` 并指定 .venv-voice")
+            raise ToolError("禁止全局 pip install，请使用 `uv pip install` 并指定 .venv")
 
 
 def _decode(data: bytes) -> str:
@@ -306,14 +306,14 @@ def run_cmd(command: str, timeout: int = DEFAULT_CMD_TIMEOUT) -> str:
 
 
 def _venv_python() -> str:
-    cand = ROOT / ".venv-voice" / "Scripts" / "python.exe"
+    cand = ROOT / ".venv" / "Scripts" / "python.exe"
     if cand.is_file():
         return str(cand)
     return sys.executable
 
 
 def run_test(path: str = "tests/voice", extra_args: str = "", timeout: int = 300) -> str:
-    """运行 pytest（默认使用项目根 .venv-voice 解释器）。"""
+    """运行 pytest（默认使用项目根 .venv 解释器）。"""
     if not isinstance(path, str) or not path.strip():
         raise ToolError("path 不能为空")
     p = _norm(path)
@@ -438,7 +438,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "run_test",
-            "description": "用项目根 .venv-voice 中的 pytest 运行指定测试文件/目录（测试用例位于 tests/voice/）。",
+            "description": "用项目根 .venv 中的 pytest 运行指定测试文件/目录（测试用例位于 tests/voice/）。",
             "parameters": {
                 "type": "object",
                 "properties": {

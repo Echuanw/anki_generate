@@ -15,7 +15,7 @@
         * result：text "判分完成"，spinner False，led "green"
         * degraded：text "LLM 不可用，已降级"，spinner False
         * error：按错误来源区分主文案（error 可传 dict {"code","message"} 或 str 附注），spinner False，led "red"
-            - code == "SERVICE_UNAVAILABLE" → 主文案「判分服务未启动，请先运行 scripts\\start_service.bat」
+            - code == "SERVICE_UNAVAILABLE" → 主文案「判分服务未启动，请先运行 scripts\\voice_start_service.bat」
             - code == "AUTH_FAILED"         → 主文案「evoice 口令失效，请检查本地口令配置」
             - code == "RECORD_FAILED"       → 主文案「录音失败，请检查麦克风设备」，message 非空时附在括号里
             - 其它 code / 未知 / 空           → 主文案「转写失败，请检查口令或服务」，message 非空时附在括号里
@@ -166,10 +166,10 @@ def test_error_state_distinguishes_service_unavailable():
     err = {"code": "SERVICE_UNAVAILABLE", "message": "判分服务不可用: Connection refused"}
     r = back_ui.render_back_state("error", 0, error=err)
     assert r["state"] == "error" and r["spinner"] is False and r["led"] == "red"
-    assert "判分服务未启动，请先运行 scripts\\start_service.bat" in r["text"]
+    assert "判分服务未启动，请先运行 scripts\\voice_start_service.bat" in r["text"]
     assert "转写失败" not in r["text"]
     html = r["html"]
-    assert "判分服务未启动，请先运行 scripts\\start_service.bat" in html
+    assert "判分服务未启动，请先运行 scripts\\voice_start_service.bat" in html
     assert "av-spinner" not in html
     assert _count_box(html) == 1
 

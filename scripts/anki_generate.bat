@@ -2,8 +2,8 @@
 chcp 65001 >nul 2>&1
 rem ===================================================================
 rem  Daily one-click build for exam point cards (multi-source)
-rem  Usage: double-click, or run_daily.bat --dry-run / --force / --full
-rem         run_daily.bat --chapter [name] / --source [subject]
+rem  Usage: double-click, or scripts\anki_generate.bat --dry-run / --force / --full
+rem         scripts\anki_generate.bat --chapter [name] / --source [subject]
 rem  Args are forwarded to build.py; after the run it opens report_all.txt only.
 rem  apkg files are NOT opened automatically: import them manually in Anki,
 rem  one batch at a time, to avoid multiple import dialogs / errors when
@@ -15,21 +15,23 @@ rem  Snapshot is committed directly into snapshot.json after generation;
 rem  there is no pending / bak file and no --confirm step.
 rem ===================================================================
 setlocal
-cd /d "%~dp0"
+rem ---- locate project root (parent folder of this script) ----
+for %%I in ("%~dp0..") do set "ROOT=%%~fI"
+cd /d "%ROOT%"
 set "PYTHONIOENCODING=utf-8"
-set "REPORT=%~dp0output\report_all.txt"
-set "PKGLIST=%~dp0output\generated_packages.txt"
+set "REPORT=%ROOT%\output\report_all.txt"
+set "PKGLIST=%ROOT%\output\generated_packages.txt"
 
 echo ============================================================
-echo   考点卡片 - 日常生成（多卡片源）
-echo   项目目录: %CD%
+echo   Exam point cards - daily build (multi-source)
+echo   Project dir: %CD%
 echo ============================================================
 echo.
 
 where uv >nul 2>&1
 if errorlevel 1 (
-  echo [错误] 未找到 uv，请安装 uv 并确认已加入 PATH。
-  echo        参考: https://docs.astral.sh/uv/
+  echo [ERROR] uv not found; install uv and make sure it is on PATH.
+  echo         See: https://docs.astral.sh/uv/
   set "RC=1"
   goto finish
 )
@@ -37,26 +39,26 @@ if errorlevel 1 (
 rem  Remove the previous package list first, so stale results never linger.
 if exist "%PKGLIST%" del /q "%PKGLIST%" >nul 2>&1
 
-echo [1/2] 正在执行: uv run python build.py %*
+echo [1/2] Running: uv run python build.py %*
 echo.
 uv run python build.py %*
 set "RC=%ERRORLEVEL%"
 echo.
-echo [2/2] 运行结束，退出码: %RC%
+echo [2/2] Done, exit code: %RC%
 
 if "%RC%"=="0" (
-  echo        结果: 完成。未更新的章节已跳过，详见报告。
+  echo        Result: OK. Unchanged chapters were skipped; see the report.
 ) else if "%RC%"=="2" (
-  echo        结果: 至少一个文档处理失败，请看报告的「错误明细」。
-  echo              失败文档未生成 apkg、未写快照，其他文档不受影响。
+  echo        Result: at least one document failed; see the error details in the report.
+  echo                Failed documents have no apkg and no snapshot update; others are unaffected.
 ) else (
-  echo        结果: 运行未成功，请检查上方输出；将要打开的可能是上一次的报告。
-  echo              常见原因: config/config-anki-generate.yaml 的 sources 配置冲突、源目录不存在、--source 未命中。
+  echo        Result: run failed; check the output above; the report opened may be from the previous run.
+  echo                Common causes: conflicting sources in config/config-anki-generate.yaml, missing source dir, --source not matched.
 )
 
 if not exist "%REPORT%" (
   echo.
-  echo [提示] 未找到汇总报告 output\report_all.txt（全部文档失败时不会生成），跳过打开。
+  echo [INFO] summary report output\report_all.txt not found ^(not created when all documents fail^); skip opening.
   goto finish
 )
 
@@ -64,27 +66,27 @@ rem  Delete lists for extra subjects live in output\[subject] subdirs; search re
 dir /s /b "output\delete_list_*.txt" >nul 2>&1
 if not errorlevel 1 (
   echo.
-  echo [注意] 存在删除清单；手动导入 apkg 后请按报告中的搜索式核对并删除旧卡:
+  echo [NOTE] delete lists found; after importing apkg manually, remove old cards per the report:
   for /f "delims=" %%F in ('dir /s /b "output\delete_list_*.txt" 2^>nul') do echo            %%~nxF
 )
 
 if defined ANKI_AUTO (
   echo.
-  echo [自动模式] 已跳过「打开报告」并立即退出。
+  echo [AUTO] skipped opening the report and exiting now.
   exit /b %RC%
 )
 
 echo.
-echo 正在打开报告: output\report_all.txt
+echo Opening report: output\report_all.txt
 start "" "%REPORT%"
 
 echo.
-echo [提示] 本次生成的 apkg 见 output\ 目录（或报告中的清单），请按需手动逐个导入 Anki。
-echo        分批手动导入可避免多章同时更新时 Anki 弹出多个导入对话框导致报错。
+echo [INFO] apkg files are in output\ ^(or listed in the report^); import them into Anki manually.
+echo        Importing in batches avoids multiple import dialogs / errors when several chapters update at once.
 
 :finish
 echo.
-echo 快照已在生成后直接提交；导入 apkg 后请按删除清单核对删旧卡，再同步 AnkiWeb。
+echo Snapshot was committed right after generation; after importing apkg, remove old cards per the delete lists, then sync AnkiWeb.
 call :maybe_pause
 rem  A double-clicked .bat runs under CMD /C; only EXIT (without /B) closes that window.
 rem  Inside an existing terminal use EXIT /B to avoid closing the user's own terminal.

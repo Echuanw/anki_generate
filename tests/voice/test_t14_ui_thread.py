@@ -151,7 +151,7 @@ def test_on_task_update_failed_marshals_to_main_thread(fake_aqt):
         ident, js = mw.reviewer.web.eval_log[0]
         assert ident == main_ident
         assert "av-back-box" in js
-        assert _in_js(js, "判分服务未启动，请先运行 scripts\\start_service.bat")
+        assert _in_js(js, "判分服务未启动，请先运行 scripts\\voice_start_service.bat")
     finally:
         controller._showing_answer = False
 

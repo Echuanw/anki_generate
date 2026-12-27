@@ -7,7 +7,7 @@
 > 本文档描述**代码实际怎么组织、每个模块做什么、数据怎么流动**，供日后维护与接手使用；
 > 「为什么这样设计」的规则依据、决策记录与验收标准仍以 `docs/考点卡片生成/高项考点卡片-需求规格.md` 为准。
 >
-> **v4.8 变更摘要（2026-12-20）**：`run_daily.bat` 不再自动打开 apkg、不再弹交互确认，流程到 genanki 打包 + 打开报告即结束，导入改由用户在 Anki 手动分批进行（避免多章同时更新时批量导入报错）。已删除 `tests/test_pipeline.py`（及 `tests/`）、`.pytest_cache/`、`src/**/__pycache__/`、`output/card_preview.html`、`output/preview_media/`、`.state/snapshot.bak.json`。下文凡描述这些文件/步骤处，均以本节为准。
+> **v4.8 变更摘要（2026-12-20）**：`scripts\anki_generate.bat` 不再自动打开 apkg、不再弹交互确认，流程到 genanki 打包 + 打开报告即结束，导入改由用户在 Anki 手动分批进行（避免多章同时更新时批量导入报错）。已删除 `tests/test_pipeline.py`（及 `tests/`）、`.pytest_cache/`、`src/**/__pycache__/`、`output/card_preview.html`、`output/preview_media/`、`.state/snapshot.bak.json`。下文凡描述这些文件/步骤处，均以本节为准。
 
 ## 1. 项目定位与核心思路
 
@@ -34,7 +34,7 @@
 ```
 anki_generate/
 ├── build.py                        # Python 入口：把 src/ 加入 sys.path，调用 cli.main()
-├── run_daily.bat                   # Windows 日常一键：生成 + 打开报告即止（v4.8 起不再自动打开 apkg / 弹导入确认）
+├── scripts/anki_generate.bat       # Windows 日常一键：生成 + 打开报告即止（v4.8 起不再自动打开 apkg / 弹导入确认；脚本步骤见 README-anki-generate.md 第 4 节）
 ├── config.yaml                     # 全局配置 + sources 卡片源列表（复制节点即可新增科目）
 ├── pyproject.toml / uv.lock        # 依赖声明与锁文件；uv venv 包管理
 ├── .venv/                          # uv 创建的虚拟环境（不入库）
@@ -65,7 +65,7 @@ anki_generate/
 │   ├── delete_list_06.txt          # 高项删除清单
 │   ├── generated_packages.txt      # 本次新生成的 apkg 清单（供人工核对；v4.8 起 bat 不再据此自动打开）
 │   ├── report_all.txt              # 全卡片源汇总（始终在根目录）+ 错误明细
-│   └── run_daily.bat - 快捷方式.lnk  # Windows 快捷方式（非 CLI 产物）
+│   └── anki_generate.bat - 快捷方式.lnk  # Windows 快捷方式（非 CLI 产物，指向 scripts\anki_generate.bat）
 │   （card_preview.html 与 preview_media/ 已于 2026-12-20 删除）
 ├── docs/
 │   ├── 考点卡片生成/               # 本功能（MD → 考点填空卡）的架构与需求规格
@@ -280,13 +280,13 @@ uv run python build.py --full            # 只改 templates/*.html 或 style.css
 uv run python build.py --full --chapter 第六章   # 首次导入 / 重建某章
 ```
 
-8.3 **人工 SOP**：`双击 run_daily.bat（生成 apkg + 直接提交快照 + 打开报告，此时不弹 Anki）` → `到 output/ 目录手动逐个导入 apkg（分批，避免多章同时导入报错），在 Anki 导入对话框点「导入」并保持默认选项` → `按 report_all.txt / delete_list_NN.txt 的搜索式核对并删除旧卡` → `同步 AnkiWeb`。
+8.3 **人工 SOP**：`双击 scripts\anki_generate.bat（生成 apkg + 直接提交快照 + 打开报告，此时不弹 Anki）` → `到 output/ 目录手动逐个导入 apkg（分批，避免多章同时导入报错），在 Anki 导入对话框点「导入」并保持默认选项` → `按 report_all.txt / delete_list_NN.txt 的搜索式核对并删除旧卡` → `同步 AnkiWeb`。
 
 > v4.8 关键变化：bat 不再自动打开 apkg，也不再弹交互确认。多章同时更新时，**由用户控制逐个导入的节奏**，从根本上规避 Anki 同时收到多个导入请求而报错的问题。
 
-8.4 **Windows 一键入口 `run_daily.bat`**（日常推荐）：双击等价于在项目根目录执行 `uv run python build.py`，随后**只打开 `output\report_all.txt`**，不打开 apkg、不弹任何交互确认，最后 **2 秒后自动关闭窗口**（`ping -n 3 127.0.0.1` 纯延时，不依赖标准输入；结束时按启动方式选 `EXIT` 或 `EXIT /B` 关闭窗口；`ANKI_AUTO=1` 立即退出）。用户动作：到 `output/` 手动逐个导入本次生成的 apkg + 按删除清单删旧卡（快照已在生成后直接提交，无需任何手动确认步骤）。
+8.4 **Windows 一键入口 `scripts\anki_generate.bat`**（日常推荐；脚本位置与执行步骤见 `README-anki-generate.md` 第 4 节）：双击等价于在项目根目录执行 `uv run python build.py`，随后**只打开 `output\report_all.txt`**，不打开 apkg、不弹任何交互确认，最后 **2 秒后自动关闭窗口**（`ping -n 3 127.0.0.1` 纯延时，不依赖标准输入；结束时按启动方式选 `EXIT` 或 `EXIT /B` 关闭窗口；`ANKI_AUTO=1` 立即退出）。用户动作：到 `output/` 手动逐个导入本次生成的 apkg + 按删除清单删旧卡（快照已在生成后直接提交，无需任何手动确认步骤）。
     - **v4.8 移除的步骤**（原 F23/F24）：① 遍历 `generated_packages.txt` 用 `start ""` 一次性打开本批次全部 apkg（导致多章更新时 Anki 同时收到多个导入请求而报错）；② `set /p` 交互式询问是否 `--confirm`。二者均已删除，流程到 genanki 打包 + 打开报告即结束。
-    - 用法：`run_daily.bat`（日常）、`run_daily.bat --dry-run`（试运行）、`run_daily.bat --full`（只改模板/CSS 后强制出包）、`run_daily.bat --chapter 第六章`（单章）、`run_daily.bat --source 新科目`（单科目）；参数原样透传给 `build.py`。
+    - 用法：`scripts\anki_generate.bat`（日常）、`scripts\anki_generate.bat --dry-run`（试运行）、`scripts\anki_generate.bat --full`（只改模板/CSS 后强制出包）、`scripts\anki_generate.bat --chapter 第六章`（单章）、`scripts\anki_generate.bat --source 新科目`（单科目）；参数原样透传给 `build.py`。
     - v4.4：删除清单改为 `dir /s /b` 递归搜索，能同时列出高项（根目录）与新增科目（`output\<scope>\` 子目录）的清单；文案与错误提示改为多卡片源措辞。
     - 脚本先 `cd /d "%~dp0"`，从任意位置双击都能定位项目；`chcp 65001` + UTF-8 无 BOM + CRLF 保证中文提示不乱码；`where uv` 做前置检查。
     - 脚本运行前仍会 `del` 掉上次的 `generated_packages.txt`（该文件由 `cli` 继续写出、供人工核对本次产物，但 bat 不再读取它来打开 apkg）。
