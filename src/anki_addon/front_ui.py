@@ -10,6 +10,7 @@
 状态机（docs/语音判题/04_卡片交互模块.md 3.1）：
   idle --start--> recording
   recording --stop / silence_stop / max_duration--> confirming
+    （silence_stop：连续静音满阈值自动停，服务端默认 30 秒）
   recording --cancel--> idle
   confirming --yes--> submitted      （点「是」：提交本次录音去转写+判分）
   confirming --no--> idle            （点「否」：丢弃本次录音，不提交）

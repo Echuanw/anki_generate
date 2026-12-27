@@ -191,7 +191,7 @@ def create_app(
             return record_wav(
                 max_seconds=max_seconds,
                 device=cfg.get("microphone_device"),
-                silence_stop_seconds=cfg.get("silence_stop_seconds", 2.0),
+                silence_stop_seconds=cfg.get("silence_stop_seconds", 30.0),
                 should_stop=should_stop,
                 on_block=on_block,
             )

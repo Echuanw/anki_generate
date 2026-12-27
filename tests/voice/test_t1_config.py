@@ -64,6 +64,7 @@ def test_example_file_exists_and_is_valid_json():
     assert REQUIRED_KEYS.issubset(data.keys())
     assert data["evoice_password"] == "", "示例配置口令必须为空占位，不得写入真实口令"
     assert data["max_record_seconds"] == 300, "录音时长目标为 5 分钟（300 秒）"
+    assert float(data["silence_stop_seconds"]) == 30, "静音自动结束阈值调大为 30 秒"
     assert data["llm_timeout"] == 120, "判分/合并大模型超时按 120 秒配置"
 
 
@@ -77,7 +78,7 @@ def test_load_example_returns_expected_defaults():
     assert cfg["evoice_password"] == ""
     assert cfg["microphone_device"] is None
     assert cfg["llm_model"] == "qwen4-35b-a3b-abliterated-iq3_xxs"
-    assert 1 <= float(cfg["silence_stop_seconds"]) <= 10
+    assert float(cfg["silence_stop_seconds"]) == 30, "默认静音自动结束阈值为 30 秒"
     assert cfg["llm_timeout"] == 120
 
 

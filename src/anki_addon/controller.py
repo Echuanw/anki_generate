@@ -453,7 +453,7 @@ class TaskManager:
 
     - start_recording(guid, ord_, max_seconds=None) -> True：
         生成 request_id 并记为该卡当前请求；异步调用 client.start_recording；
-        录音结束（静音/上限/停止）后回调 on_update(guid, ord_, "recorded", {"request_id": rid})；
+        录音结束（手动停/静音 30 秒/达上限）后回调 on_update(guid, ord_, "recorded", {"request_id": rid})；
         录音失败按 AUTH_FAILED / ServiceError / ERROR 记失败并回调；
     - stop(guid, ord_) -> bool：调用 client.stop_recording(rid)（失败吞掉返回 False）；
     - submit_recording(guid, ord_, front_html, back_html) -> bool：
@@ -766,7 +766,7 @@ def _eval_back_box(html: str) -> None:
 def _on_task_update(guid, ord_, status: str, payload) -> None:
     """TaskManager.on_update 真实实现：根据阶段更新正面状态 / 反面判分盒。
 
-    - status == "recorded"：录音结束（静音自动停/达上限/停止响应）；若正面仍在
+    - status == "recorded"：录音结束（手动停/连续静音 30 秒/达上限）；若正面仍在
       recording 且属于当前卡 → 进入 confirming（待确认）；其它情况忽略；
     - status == "ready"：确认提交后的判分结果；仅在已翻到反面才注入判分盒
       （仍在正面绝不注入，防剧透；正面保持已提交外观）；

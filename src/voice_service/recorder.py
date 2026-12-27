@@ -2,7 +2,8 @@
 
 职责：
 - 用 sounddevice 采集 16kHz 单声道音频，输出 16bit PCM WAV 字节；
-- 停止策略：能量静音自动停（VAD 简化版）、手动停（should_stop 回调）、最长时长上限；
+- 停止策略：手动停（should_stop 回调）、最长时长上限、静音自动停
+  （连续静音满 silence_stop_seconds 即停，默认 30 秒；<= 0 表示禁用）；
 - 支持注入 stream_factory 假音频源，便于离线测试（不依赖真实麦克风）。
 
 契约见 voice_service/tests/test_t5_recorder.py 与 docs/语音判题/02_语音识别模块.md 第 4 节。
@@ -28,7 +29,7 @@ def record_wav(
     channels: int = 1,
     device: Optional[int] = None,
     max_seconds: float = 60.0,
-    silence_stop_seconds: float = 2.0,
+    silence_stop_seconds: float = 30.0,
     silence_threshold: float = 0.006,
     block_seconds: float = 0.1,
     stream_factory: Optional[Callable[..., object]] = None,
@@ -41,7 +42,7 @@ def record_wav(
     参数：
         samplerate / channels / device：透传给流工厂或 sounddevice.InputStream。
         max_seconds：最长录音时长（秒），达到即停。
-        silence_stop_seconds：静音累计达到该时长即自动停。
+        silence_stop_seconds：静音累计达到该时长即自动停（默认 30 秒）；<= 0 表示禁用静音自动停。
         silence_threshold：块 RMS 低于该值视为静音。
         block_seconds：每块读取时长（秒）。
         stream_factory：可选，签名 (samplerate=, channels=, device=) -> 流对象；
@@ -53,13 +54,11 @@ def record_wav(
         on_tick：可选，每块后调用 on_tick(elapsed_seconds)，elapsed 单调递增。
 
     异常：
-        ValueError：max_seconds <= 0 或 silence_stop_seconds <= 0 或 block_seconds <= 0。
+        ValueError：max_seconds <= 0 或 block_seconds <= 0。
         RecorderError：流工厂或读流抛异常（消息含「录音设备」并保留原始异常信息）。
     """
     if max_seconds <= 0:
         raise ValueError(f"max_seconds 必须为正数，收到 {max_seconds}")
-    if silence_stop_seconds <= 0:
-        raise ValueError(f"silence_stop_seconds 必须为正数，收到 {silence_stop_seconds}")
     if block_seconds <= 0:
         raise ValueError(f"block_seconds 必须为正数，收到 {block_seconds}")
 
@@ -105,7 +104,7 @@ def record_wav(
             if on_tick is not None:
                 on_tick(elapsed)
 
-            if silence_accum >= silence_stop_seconds:
+            if silence_stop_seconds > 0 and silence_accum >= silence_stop_seconds:
                 break
             if elapsed >= max_seconds:
                 break

@@ -4,7 +4,7 @@
 契约：
   - RecorderError(RuntimeError)
   - record_wav(*, samplerate=16000, channels=1, device=None, max_seconds=60.0,
-               silence_stop_seconds=2.0, silence_threshold=0.006, block_seconds=0.1,
+               silence_stop_seconds=30.0, silence_threshold=0.006, block_seconds=0.1,
                stream_factory=None, should_stop=None, on_tick=None) -> bytes
       返回 16bit PCM WAV 字节（soundfile 写入，samplerate/channels 与入参一致）。
       * stream_factory(samplerate=..., channels=..., device=...) -> 流对象；
@@ -16,10 +16,10 @@
       * 循环：每次读 block_seconds 对应帧数；累计音频；计算该块 RMS（sqrt(mean(x^2))）：
            RMS < silence_threshold 记静音，否则清空静音计时；
            on_tick(elapsed_seconds) 若提供则在每块后调用（elapsed 为已录秒数，单调递增）；
-           停止条件（任一满足即停）：静音累计 >= silence_stop_seconds；已录 >= max_seconds；
+           停止条件（任一满足即停）：静音累计 >= silence_stop_seconds（仅当 > 0 时启用）；已录 >= max_seconds；
            should_stop() 若提供且返回 True；流返回空块(frames==0)时亦停止。
       * 无论正常结束还是异常，都要关闭流（close()）。
-      * max_seconds <= 0 或 silence_stop_seconds <= 0 → ValueError。
+      * max_seconds <= 0 → ValueError；silence_stop_seconds <= 0 表示禁用静音自动结束（不报错）。
       * stream_factory / 读流抛异常 → 抛 RecorderError，消息需包含「录音设备」字样并保留原始异常信息。
   - 测试全部用注入的假音频源，不依赖真实麦克风（仅 1 个用例验证非法设备索引的报错包装）。
 """
@@ -236,12 +236,45 @@ def test_stream_start_error_wrapped_and_stream_closed():
     assert holder[0].closed is True
 
 
+def test_silence_stop_default_30s_triggers_auto_stop():
+    """默认阈值为 30 秒：连续静音满 30 秒才自动结束（不传 silence_stop_seconds）。"""
+    holder = []
+    blocks = [_tone() for _ in range(5)] + [_silence() for _ in range(400)]
+    wav = record_wav(
+        stream_factory=_factory(holder, blocks),
+        max_seconds=120.0,
+        silence_threshold=0.006,
+        block_seconds=BLOCK,
+    )
+    _, sr, info = _read_wav(wav)
+    dur = info.frames / sr
+    assert 30.3 <= dur <= 31.2, f"默认 30 秒静音自动停时长异常: {dur:.2f}s"
+    assert holder[0].closed
+
+
+def test_silence_stop_zero_disables_auto_stop():
+    """silence_stop_seconds<=0 仍可作为显式禁用：长静音不会提前停录。"""
+    holder = []
+    blocks = [_tone() for _ in range(3)] + [_silence() for _ in range(200)]
+    wav = record_wav(
+        stream_factory=_factory(holder, blocks),
+        max_seconds=2.0,
+        silence_stop_seconds=0,
+        silence_threshold=0.006,
+        block_seconds=BLOCK,
+    )
+    data, sr, info = _read_wav(wav)
+    dur = info.frames / sr
+    assert 1.9 <= dur <= 2.15, f"静音禁用时应录满 max_seconds 才停: {dur:.2f}s"
+    assert holder[0].closed
+
+
 def test_invalid_parameters_raise_value_error():
     holder = []
     with pytest.raises(ValueError):
         record_wav(stream_factory=_factory(holder, []), max_seconds=0)
     with pytest.raises(ValueError):
-        record_wav(stream_factory=_factory(holder, []), silence_stop_seconds=0)
+        record_wav(stream_factory=_factory(holder, []), block_seconds=0)
 
 
 # ------------------------- T19：on_block 流式回调 ------------------------- #
