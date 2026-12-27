@@ -190,22 +190,31 @@ _HOOK_BINDINGS = (
 )
 
 
+# 已注册过的 hooks 对象（按对象身份判重）。
+# 真实 Anki 26.x 的 gui_hooks.card_will_show 等是 Filter 对象：只有 append/remove/count，
+# 不可迭代也不支持 `fn in obj`，因此不能用成员判断做幂等。
+_REGISTERED_HOOK_OBJECTS: list = []
+
+
 def register_hooks(gui_hooks_obj) -> list:
-    """向传入的 hooks 对象注册回调（列表式 hook，用 .append 追加）。
+    """向传入的 hooks 对象注册回调（Filter/列表式 hook，均用 .append 追加）。
 
     - hooks 对象缺少某属性则跳过该 hook，不报错；
-    - 幂等：回调已在列表中（fn in lst）则不重复 append；
-    - 返回本次实际处理过的 hook 名称列表。
+    - 幂等：同一 hooks 对象只注册一次（按对象身份判重，兼容不可迭代的 Filter hook）；
+    - 返回本次实际注册过的 hook 名称列表。
     """
+    if any(obj is gui_hooks_obj for obj in _REGISTERED_HOOK_OBJECTS):
+        return []
+    _REGISTERED_HOOK_OBJECTS.append(gui_hooks_obj)
+
     registered: list = []
     for name, fn in _HOOK_BINDINGS:
         lst = getattr(gui_hooks_obj, name, None)
         if lst is None:
             log.debug("hooks 对象缺少 %s，跳过", name)
             continue
-        if fn not in lst:
-            lst.append(fn)
-            registered.append(name)
+        lst.append(fn)
+        registered.append(name)
     return registered
 
 

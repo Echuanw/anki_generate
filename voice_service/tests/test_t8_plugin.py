@@ -152,6 +152,47 @@ def test_register_hooks_tolerates_missing_attributes():
     assert len(hooks.card_will_show) == 1
 
 
+def test_register_hooks_with_non_iterable_hook_objects():
+    """真实 Anki 26.x 的 gui_hooks.card_will_show 是 _CardWillShowFilter 对象：
+    只有 append/remove/count，不支持 `fn in obj`（会 TypeError）。必须兼容。"""
+
+    class AppendOnlyHook:
+        """忠实模拟 Anki 26.x 的 _CardWillShowFilter：只有 append/remove/count，不可迭代、无 __contains__。"""
+
+        def __init__(self):
+            self._fns = []
+
+        def append(self, fn):
+            self._fns.append(fn)
+
+        def remove(self, fn):
+            self._fns.remove(fn)
+
+        def count(self, fn):
+            return self._fns.count(fn)
+
+        def callbacks(self):
+            return list(self._fns)
+
+    class NonIterableHooks:
+        def __init__(self):
+            for name in (
+                "card_will_show",
+                "webview_did_receive_js_message",
+                "reviewer_did_show_question",
+                "reviewer_did_show_answer",
+            ):
+                setattr(self, name, AppendOnlyHook())
+
+    controller = _import_controller()
+    hooks = NonIterableHooks()
+    names = controller.register_hooks(hooks)
+    assert "card_will_show" in names
+    assert len(hooks.card_will_show.callbacks()) == 1, "非可迭代 hook 对象也应成功注册"
+    controller.register_hooks(hooks)
+    assert len(hooks.card_will_show.callbacks()) == 1, "重复注册仍需幂等"
+
+
 def test_addon_package_imports_without_aqt():
     import importlib
 
