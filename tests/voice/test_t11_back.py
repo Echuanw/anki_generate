@@ -299,21 +299,34 @@ def test_no_record_state_is_neutral_static_hint():
 
 # ------------------------- controller 接线（T10/T11 衔接） ------------------------- #
 class _FakeClient:
-    def __init__(self, result=None, exc=None):
+    def __init__(self, result=None, start_exc=None, submit_exc=None):
         self.result = result or RESULT
-        self.exc = exc
-        self.calls = []
+        self.start_exc = start_exc
+        self.submit_exc = submit_exc
+        self.start_calls = []
+        self.submit_calls = []
         self.stop_calls = []
+        self.discard_calls = []
 
-    def record_and_evaluate(self, front_html, back_html, max_seconds=None, request_id=None):
-        self.calls.append((front_html, back_html, max_seconds))
-        if self.exc is not None:
-            raise self.exc
-        return self.result
+    def start_recording(self, request_id, max_seconds=None):
+        self.start_calls.append((request_id, max_seconds))
+        if self.start_exc is not None:
+            raise self.start_exc
+        return {"ok": True, "discarded": False}
 
     def stop_recording(self, request_id):
         self.stop_calls.append(request_id)
         return {"ok": True, "stopped": True}
+
+    def submit_recording(self, request_id, front_html, back_html):
+        self.submit_calls.append((request_id, front_html, back_html))
+        if self.submit_exc is not None:
+            raise self.submit_exc
+        return self.result
+
+    def discard_recording(self, request_id):
+        self.discard_calls.append(request_id)
+        return {"ok": True, "discarded": True}
 
 
 class _FakeNote(dict):
@@ -331,7 +344,7 @@ class _FakeCard:
         return self._note
 
 
-def _fake_card():
+def _fake_card(guid="guid-x"):
     return _FakeCard(
         _FakeNote(
             {
@@ -339,87 +352,246 @@ def _fake_card():
                 "正面内容": '<p>包括<span class="blank"></span></p>',
                 "反面内容": '<p>包括<span class="ans">整体规划</span></p>',
                 "考点所属章节": "第六章",
-            }
+            },
+            guid=guid,
         ),
         ord_=0,
     )
 
 
-def test_start_card_evaluation_submits_via_task_manager():
+class _FakeTM:
+    """记录调用的 TaskManager 替身（供控制器接线测试）。"""
+
+    def __init__(self, submit_ok=True):
+        from anki_addon import controller
+
+        self.store = controller.TaskStore()
+        self.start_records = []
+        self.stops = []
+        self.submits = []
+        self.discards = []
+        self.submit_ok = submit_ok
+        self.stop_ev = threading.Event()
+
+    def start_recording(self, guid, ord_, max_seconds=None):
+        self.start_records.append((guid, ord_, max_seconds))
+        return True
+
+    def stop(self, guid, ord_):
+        self.stops.append((guid, ord_))
+        self.stop_ev.set()
+        return True
+
+    def submit_recording(self, guid, ord_, front_html, back_html):
+        self.submits.append((guid, ord_, front_html, back_html))
+        if not self.submit_ok:
+            return False
+        self.store.set_pending(guid, ord_)
+        return True
+
+    def discard(self, guid, ord_):
+        self.discards.append((guid, ord_))
+        return True
+
+
+class _Ctx:
+    def __init__(self, card=None):
+        self.card = card
+
+
+def _reset(controller):
+    controller.reset_front_state()
+    controller.set_task_manager(None)
+
+
+def test_start_card_recording_starts_recording_via_task_manager():
     from anki_addon import controller
 
     store = controller.TaskStore()
     fake = _FakeClient()
-    tm = controller.TaskManager(fake, store=store, run_async=False)
+    tm = controller.TaskManager(fake, store=store, run_async=False, id_factory=lambda: "rid-x")
     card = _fake_card()
-    ok = controller.start_card_evaluation(card, task_manager=tm)
+    ok = controller.start_card_recording(card, task_manager=tm)
     assert ok is True
-    entry = store.get("guid-x", 0)
-    assert entry["status"] == "ready"
-    assert entry["result"] == RESULT
-    assert fake.calls[0][0] == '<p>包括<span class="blank"></span></p>'
-    assert fake.calls[0][1] == '<p>包括<span class="ans">整体规划</span></p>'
-
-
-def test_front_toggle_wires_start_when_context_has_card():
-    from anki_addon import controller
-
-    controller.reset_front_state()
-    store = controller.TaskStore()
-    tm = controller.TaskManager(_FakeClient(), store=store, run_async=False)
-    controller.set_task_manager(tm)
-
-    class Ctx:
-        card = _fake_card()
-
-    handled, res = controller.handle_js_message((False, None), "av:front_toggle", Ctx())
-    assert handled is True
-    assert controller.get_front_state() == "recording"
-    entry = store.get("guid-x", 0)
-    assert entry is not None and entry["status"] == "ready", "点击开始录音应触发后台判分任务"
-
-    # 位置：再次 toggle → submitted；不重复发起判分，并通知服务停止录音
-    controller.handle_js_message((False, None), "av:front_toggle", Ctx())
-    assert controller.get_front_state() == "submitted"
-    controller.reset_front_state()
+    assert fake.start_calls == [("rid-x", 60)], "开启录音应带 request_id 与默认最长时长"
+    assert store.get("guid-x", 0) is None, "仅录音不提交时不应写入判分缓存"
+    assert fake.submit_calls == [], "未确认前不得调用提交接口"
     controller.set_task_manager(None)
 
 
-def test_front_toggle_stop_notifies_task_manager():
-    """第二次点击「停止」必须通知任务管理器停止服务端录音（手动停止）。"""
+def test_front_toggle_records_then_stop_enters_confirming_not_submitted():
+    """点语音作答→录音；点停止→待确认（不提交）；点否→丢弃并回待机。"""
     from anki_addon import controller
 
-    controller.reset_front_state()
-
-    class FakeTM:
-        def __init__(self):
-            self.submits = []
-            self.stops = []
-            self.stop_ev = threading.Event()
-
-        def submit(self, guid, ord_, front_html, back_html, max_seconds=None):
-            self.submits.append((guid, ord_))
-            return True
-
-        def stop(self, guid, ord_):
-            self.stops.append((guid, ord_))
-            self.stop_ev.set()
-            return True
-
-    tm = FakeTM()
+    _reset(controller)
+    tm = _FakeTM()
     controller.set_task_manager(tm)
+    try:
+        handled, res = controller.handle_js_message((False, None), "av:front_toggle", _Ctx(_fake_card()))
+        assert handled is True and controller.get_front_state() == "recording"
+        assert tm.start_records == [("guid-x", 0, 60)]
+        assert tm.submits == [], "开始录音不应提交判分"
 
-    class Ctx:
-        card = _fake_card()
+        handled, res = controller.handle_js_message((False, None), "av:front_toggle", _Ctx(_fake_card()))
+        assert handled is True and res["state"] == "confirming"
+        assert controller.get_front_state() == "confirming"
+        assert tm.stop_ev.wait(3.0), "停止点击应在后台通知服务停止录音"
+        assert tm.stops == [("guid-x", 0)]
+        assert tm.submits == [], "停止后只进入待确认，尚未提交"
 
-    handled, res = controller.handle_js_message((False, None), "av:front_toggle", Ctx())
-    assert handled is True and controller.get_front_state() == "recording"
-    assert tm.submits == [("guid-x", 0)]
+        # 点「否」：丢弃本次录音，不提交
+        handled, res = controller.handle_js_message((False, None), "av:front_confirm_no", _Ctx(_fake_card()))
+        assert handled is True and res["state"] == "idle"
+        assert controller.get_front_state() == "idle"
+        assert tm.discards == [("guid-x", 0)], "点否必须通知任务管理器丢弃录音"
+        assert tm.submits == []
+        state, _ = back_ui.resolve_display(tm.store.get("guid-x", 0))
+        assert state == "no_record", "点否后翻面应与未作答一致（未录音，本次不判分）"
+    finally:
+        _reset(controller)
 
-    handled, res = controller.handle_js_message((False, None), "av:front_toggle", Ctx())
-    assert handled is True and controller.get_front_state() == "submitted"
-    assert tm.stop_ev.wait(3.0), "停止点击应在后台通知任务管理器"
-    assert tm.stops == [("guid-x", 0)]
-    assert len(tm.submits) == 1, "停止点击不应重复发起判分"
-    controller.reset_front_state()
-    controller.set_task_manager(None)
+
+def test_confirm_yes_submits_and_enters_submitted_with_gray_button():
+    from anki_addon import controller
+
+    _reset(controller)
+    tm = _FakeTM()
+    controller.set_task_manager(tm)
+    try:
+        controller.handle_js_message((False, None), "av:front_toggle", _Ctx(_fake_card()))
+        controller.handle_js_message((False, None), "av:front_toggle", _Ctx(_fake_card()))
+        handled, res = controller.handle_js_message((False, None), "av:front_confirm_yes", _Ctx(_fake_card()))
+        assert handled is True and res["state"] == "submitted"
+        assert controller.get_front_state() == "submitted"
+        assert tm.submits == [
+            (
+                "guid-x",
+                0,
+                '<p>包括<span class="blank"></span></p>',
+                '<p>包括<span class="ans">整体规划</span></p>',
+            )
+        ], "点是才提交本次录音（带卡面 HTML 去判分）"
+        assert tm.discards == [], "点是不得丢弃录音"
+        assert tm.store.get("guid-x", 0)["status"] == "pending"
+
+        # 已提交态：点主按钮/按 V 均不生效
+        handled, res = controller.handle_js_message((False, None), "av:front_toggle", _Ctx(_fake_card()))
+        assert handled is True and controller.get_front_state() == "submitted"
+    finally:
+        _reset(controller)
+
+
+def test_confirm_yes_when_submission_unavailable_discards_and_resets_idle():
+    from anki_addon import controller
+
+    _reset(controller)
+    tm = _FakeTM(submit_ok=False)
+    controller.set_task_manager(tm)
+    try:
+        controller.handle_js_message((False, None), "av:front_toggle", _Ctx(_fake_card()))
+        controller.handle_js_message((False, None), "av:front_toggle", _Ctx(_fake_card()))
+        handled, res = controller.handle_js_message((False, None), "av:front_confirm_yes", _Ctx(_fake_card()))
+        assert handled is True and res["ok"] is False
+        assert controller.get_front_state() == "idle"
+        assert tm.discards == [("guid-x", 0)]
+    finally:
+        _reset(controller)
+
+
+def test_recorded_update_moves_recording_to_confirming():
+    """静音自动停/达上限：后台录音结束回调 recorded → 正面进入待确认。"""
+    from anki_addon import controller
+
+    _reset(controller)
+    controller._front_state = "recording"
+    controller._front_card_key = controller.TaskStore._key("guid-x", 0)
+    try:
+        controller._on_task_update("guid-x", 0, "recorded", {"request_id": "rid"})
+        assert controller.get_front_state() == "confirming"
+        # 属于上一张卡的 recorded 不影响当前卡
+        controller._front_state = "recording"
+        controller._on_task_update("guid-old", 0, "recorded", {"request_id": "rid"})
+        assert controller.get_front_state() == "recording"
+    finally:
+        _reset(controller)
+
+
+def test_flip_to_answer_while_confirming_discards_without_submit():
+    """待确认态直接翻面：按「否」处理——丢弃录音、不提交。"""
+    from anki_addon import controller
+
+    _reset(controller)
+    tm = _FakeTM()
+    controller.set_task_manager(tm)
+    try:
+        controller.handle_js_message((False, None), "av:front_toggle", _Ctx(_fake_card()))
+        controller.handle_js_message((False, None), "av:front_toggle", _Ctx(_fake_card()))
+        assert controller.get_front_state() == "confirming"
+        controller.on_show_answer(_fake_card())
+        assert controller.get_front_state() == "idle"
+        assert tm.discards == [("guid-x", 0)], "待确认态翻面必须丢弃录音"
+        assert tm.submits == [], "待确认态翻面不得提交"
+    finally:
+        _reset(controller)
+
+
+def test_flip_to_answer_while_recording_discards_without_submit():
+    from anki_addon import controller
+
+    _reset(controller)
+    tm = _FakeTM()
+    controller.set_task_manager(tm)
+    try:
+        controller.handle_js_message((False, None), "av:front_toggle", _Ctx(_fake_card()))
+        assert controller.get_front_state() == "recording"
+        controller.on_show_answer(_fake_card())
+        assert controller.get_front_state() == "idle"
+        assert tm.discards == [("guid-x", 0)]
+        assert tm.submits == []
+    finally:
+        _reset(controller)
+
+
+def test_show_question_discards_previous_confirming_and_restores_submitted_look():
+    from anki_addon import controller
+
+    _reset(controller)
+    tm = _FakeTM()
+    controller.set_task_manager(tm)
+    try:
+        # 卡 A 进入待确认后切到卡 B：按「否」丢弃 A 的录音
+        controller.handle_js_message((False, None), "av:front_toggle", _Ctx(_fake_card("guid-a")))
+        controller.handle_js_message((False, None), "av:front_toggle", _Ctx(_fake_card("guid-a")))
+        assert controller.get_front_state() == "confirming"
+        controller.on_show_question(_fake_card("guid-b"))
+        assert controller.get_front_state() == "idle"
+        assert tm.discards == [("guid-a", 0)]
+        assert tm.submits == []
+
+        # 已提交过的卡再次显示问题：正面保持「已提交」外观（灰按钮），不再丢弃
+        tm.store.set_ready("guid-c", 0, RESULT)
+        controller.on_show_question(_fake_card("guid-c"))
+        assert controller.get_front_state() == "submitted"
+        assert tm.discards == [("guid-a", 0)], "已提交的卡不应被丢弃"
+    finally:
+        _reset(controller)
+
+
+def test_confirming_submit_then_ready_update_shows_result_on_answer():
+    """点是 → 提交 pending；后台 ready 后在反面渲染判分盒。"""
+    from anki_addon import controller
+
+    _reset(controller)
+    tm = _FakeTM()
+    controller.set_task_manager(tm)
+    try:
+        controller.handle_js_message((False, None), "av:front_toggle", _Ctx(_fake_card()))
+        controller.handle_js_message((False, None), "av:front_toggle", _Ctx(_fake_card()))
+        controller.handle_js_message((False, None), "av:front_confirm_yes", _Ctx(_fake_card()))
+        assert controller.get_front_state() == "submitted"
+        controller.on_show_answer(_fake_card())
+        controller._on_task_update("guid-x", 0, "ready", RESULT)
+        # 无 aqt 环境时 _on_task_update 静默跳过；此处只验证状态与不抛异常
+        assert controller.get_front_state() == "submitted"
+    finally:
+        _reset(controller)

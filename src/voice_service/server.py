@@ -1,12 +1,15 @@
 """本地判分 HTTP 服务（F5 / T7）。
 
-常驻 127.0.0.1:18765 的 FastAPI 服务，提供三个接口（契约见
+常驻 127.0.0.1:18765 的 FastAPI 服务（契约见
 docs/语音判题/语音判题-架构设计.md 第 6.4、8 节）：
 
   GET  /health              -> {"status", "evoice", "llm"} 依赖探活
   POST /evaluate            -> 纯文本判分（跳过录音与转写）
-  POST /record_and_evaluate -> 录音 → evoice 转写 → 判分
+  POST /record_and_evaluate -> 一步完成：录音 → evoice 转写 → 判分（旧的兼容接口）
+  POST /record_start        -> 三步式第 1 步：录音并暂存 WAV（不转写、不判分），返回 {ok, discarded}
   POST /record_stop         -> 通知进行中的录音立即停止（按 request_id 匹配）
+  POST /record_submit       -> 三步式第 2 步：确认提交，对暂存 WAV 转写并判分（成功后删除暂存）
+  POST /record_discard      -> 三步式第 3 步（否）：丢弃暂存 WAV / 取消进行中的录音（不转写不判分）
 
 依赖注入（便于单测）：
   create_app(config=None, *, recorder=None, evoice_client=None, llm_call=None)
@@ -60,6 +63,17 @@ class RecordAndEvaluateRequest(BaseModel):
 
 class StopRecordingRequest(BaseModel):
     request_id: str
+
+
+class RecordStartRequest(BaseModel):
+    request_id: str
+    max_seconds: float | None = None
+
+
+class RecordSubmitRequest(BaseModel):
+    request_id: str
+    front_html: str
+    back_html: str
 
 
 # ------------------------------- 错误响应 ---------------------------------- #
@@ -128,6 +142,35 @@ def create_app(
     record_lock = threading.Lock()
     stop_events: dict[str, threading.Event] = {}
     early_stops: set[str] = set()
+    # 三步式流程：record_start 录完暂存 WAV（不转写不判分），confirm 提交才处理，否直接丢弃
+    pending_wavs: dict[str, bytes] = {}
+    discarded_ids: set[str] = set()
+    max_pending_wavs = 8
+
+    def _transcribe_and_score(wav: bytes, front_html: str, back_html: str) -> JSONResponse:
+        """转写 + 判分（/record_and_evaluate 与 /record_submit 共用的第 2、3 步）。"""
+        try:
+            transcript = evoice_client.transcribe(wav)
+        except EvoiceAuthError as exc:
+            return _error(401, str(exc) or "evoice 鉴权失败", "AUTH_FAILED")
+        except EvoiceUnavailableError as exc:
+            return _error(503, str(exc) or "evoice 服务不可达", "SERVICE_UNAVAILABLE")
+        except EvoiceError as exc:
+            return _error(502, str(exc) or "evoice 转写失败", "TRANSCRIBE_FAILED")
+
+        try:
+            result = evaluate_card(
+                front_html,
+                back_html,
+                transcript,
+                config=cfg,
+                llm_call=llm_call,
+            )
+            return JSONResponse(status_code=200, content=result)
+        except AnswerExtractError as exc:
+            return _error(400, str(exc), "ANSWER_COUNT_MISMATCH")
+        except Exception as exc:
+            return _error(500, str(exc), "INTERNAL_ERROR")
 
     # ------------------------------ GET /health ---------------------------- #
     @app.get("/health")
@@ -195,6 +238,90 @@ def create_app(
                 stopped = False
         return JSONResponse(status_code=200, content={"ok": True, "stopped": stopped})
 
+    # ----------------------------- POST /record_start ---------------------- #
+    @app.post("/record_start")
+    def record_start(req: RecordStartRequest) -> JSONResponse:
+        """三步式第 1 步：录音并暂存 WAV（阻塞到录音结束；不转写、不判分）。
+
+        - 录音结束（静音自动停 / 达上限 / /record_stop）后把 WAV 暂存在内存中，
+          等待 /record_submit 提交或 /record_discard 丢弃；
+        - 期间被 /record_discard 取消：不暂存，返回 {"ok": True, "discarded": True}；
+        - 录音失败：503 {"error", "code": "RECORD_FAILED"}。
+        """
+        rid = req.request_id
+        max_s = req.max_seconds if req.max_seconds is not None else cfg["max_record_seconds"]
+        stop_event = threading.Event()
+        with record_lock:
+            if rid in discarded_ids:
+                # 丢弃请求先到（用户刚开始录音就取消/翻面/切卡）：直接放弃，不开麦
+                discarded_ids.discard(rid)
+                return JSONResponse(status_code=200, content={"ok": True, "discarded": True})
+            stop_events[rid] = stop_event
+            if rid in early_stops:
+                early_stops.discard(rid)
+                stop_event.set()
+            pending_wavs.pop(rid, None)
+
+        def _should_stop() -> bool:
+            return stop_event.is_set()
+
+        try:
+            try:
+                wav = recorder(max_s, should_stop=_should_stop)
+            finally:
+                with record_lock:
+                    if stop_events.get(rid) is stop_event:
+                        stop_events.pop(rid, None)
+        except Exception as exc:
+            with record_lock:
+                discarded_ids.discard(rid)
+            return _error(503, str(exc) or "录音失败", "RECORD_FAILED")
+
+        with record_lock:
+            if rid in discarded_ids:
+                discarded_ids.discard(rid)
+                return JSONResponse(status_code=200, content={"ok": True, "discarded": True})
+            pending_wavs[rid] = wav
+            while len(pending_wavs) > max_pending_wavs:
+                pending_wavs.pop(next(iter(pending_wavs)))
+        return JSONResponse(status_code=200, content={"ok": True, "discarded": False})
+
+    # ----------------------------- POST /record_submit --------------------- #
+    @app.post("/record_submit")
+    def record_submit(req: RecordSubmitRequest) -> JSONResponse:
+        """三步式第 2 步（是）：对暂存的 WAV 转写并判分；暂存音频一次性消费。"""
+        try:
+            extract_card(req.front_html, req.back_html)
+        except AnswerExtractError as exc:
+            return _error(400, str(exc), "ANSWER_COUNT_MISMATCH")
+
+        with record_lock:
+            wav = pending_wavs.pop(req.request_id, None)
+        if wav is None:
+            return _error(409, "没有待提交的录音（可能已丢弃或已提交）", "NO_RECORDING")
+        return _transcribe_and_score(wav, req.front_html, req.back_html)
+
+    # ----------------------------- POST /record_discard -------------------- #
+    @app.post("/record_discard")
+    def record_discard(req: StopRecordingRequest) -> JSONResponse:
+        """三步式（否）：丢弃暂存 WAV；若仍在录音则同时置位停止事件并标记丢弃。
+
+        幂等；不触发转写与判分。
+        """
+        rid = req.request_id
+        with record_lock:
+            ev = stop_events.get(rid)
+            if ev is not None:
+                ev.set()
+            removed = pending_wavs.pop(rid, None) is not None
+            if len(discarded_ids) >= 128:
+                discarded_ids.clear()
+            discarded_ids.add(rid)
+        return JSONResponse(
+            status_code=200,
+            content={"ok": True, "discarded": bool(removed or ev is not None)},
+        )
+
     # -------------------------- POST /record_and_evaluate ------------------ #
     @app.post("/record_and_evaluate")
     def record_and_evaluate(req: RecordAndEvaluateRequest) -> JSONResponse:
@@ -230,30 +357,8 @@ def create_app(
         except Exception as exc:
             return _error(503, str(exc) or "录音失败", "RECORD_FAILED")
 
-        # 2. 转写：鉴权失败 401 / 不可达 503 / 其它失败 502
-        try:
-            transcript = evoice_client.transcribe(wav)
-        except EvoiceAuthError as exc:
-            return _error(401, str(exc) or "evoice 鉴权失败", "AUTH_FAILED")
-        except EvoiceUnavailableError as exc:
-            return _error(503, str(exc) or "evoice 服务不可达", "SERVICE_UNAVAILABLE")
-        except EvoiceError as exc:
-            return _error(502, str(exc) or "evoice 转写失败", "TRANSCRIBE_FAILED")
-
-        # 3. 判分（extract_card 已在录音前校验过，正常不会抛 AnswerExtractError）
-        try:
-            result = evaluate_card(
-                req.front_html,
-                req.back_html,
-                transcript,
-                config=cfg,
-                llm_call=llm_call,
-            )
-            return JSONResponse(status_code=200, content=result)
-        except AnswerExtractError as exc:
-            return _error(400, str(exc), "ANSWER_COUNT_MISMATCH")
-        except Exception as exc:
-            return _error(500, str(exc), "INTERNAL_ERROR")
+        # 2/3. 转写 + 判分
+        return _transcribe_and_score(wav, req.front_html, req.back_html)
 
     return app
 

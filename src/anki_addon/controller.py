@@ -5,14 +5,18 @@
   - load_addon_config(path=None)：读取 config.json 并与默认配置合并，缺失/损坏时回退默认值；
   - extract_card_context(card)：读取当前卡字段（考点标题 / 正面内容 / 反面内容）；
   - register_hooks(gui_hooks_obj)：向 Anki gui_hooks 注册 4 个 hook（幂等）；
-  - 正面状态机（T9）：_front_state / reset_front_state / get_front_state，
-    handle_js_message 处理 "av:front_toggle"，on_card_will_show 注入正面 UI，
-    on_show_question 复位状态并推送 idle。
-  - 后台判分任务管理（T10 / F7）：TaskStore（以 (guid, ord) 为键缓存判分状态）、
-    TaskManager（提交判分任务，支持后台线程异步执行、结果缓存与失败回调）。
+  - 正面状态机（T9）：idle(待机) → recording(录音中) → confirming(待确认) →
+    submitted(已提交) / idle；handle_js_message 处理：
+      av:front_toggle        idle 开始录音 / recording 停止（进入待确认）
+      av:front_confirm_yes   待确认点「是」：提交本次录音去转写判分 → 已提交
+      av:front_confirm_no    待确认点「否」：丢弃本次录音（不提交）→ 待机
+    on_card_will_show 注入正面 UI；on_show_question 复位/恢复状态并推送；
+    待确认/录音中翻面或切卡均按「否」处理（丢弃、不提交）。
+  - 后台任务管理（T10 / F7）：TaskStore（以 (guid, ord) 为键缓存判分状态）、
+    TaskManager（分阶段：start_recording 开启录音并暂存 → stop 停止 →
+    submit_recording 确认提交转写判分 / discard 丢弃）。
   - 反面判分接线（T11 / F7）：模块级 TaskManager 单例（set_task_manager /
-    get_task_manager，延迟构造）、start_card_evaluation(card)、on_show_answer(card)
-    注入/更新单一容器 #av-back-box；正面开始录音时自动发起后台判分。
+    get_task_manager，延迟构造）、on_show_answer(card) 注入/更新单一容器 #av-back-box。
 
 约束：本模块顶层禁止 import aqt（测试环境无 aqt），需要 aqt 的逻辑一律延迟 import。
 """
@@ -82,7 +86,7 @@ def extract_card_context(card) -> dict:
 # ---------------------------------------------------------------------------
 
 _front_state: str = "idle"
-# 当前正面正在录音/展示的卡片键（guid:ord），用于判断后台任务回调是否属于当前卡
+# 当前正面正在处理的卡片键（guid:ord），用于判断后台回调是否属于当前卡
 _front_card_key: str | None = None
 # 当前是否已翻到反面（on_show_question=False / on_show_answer=True）。
 # 后台任务完成时若仍在正面，绝不向正面注入反面判分盒（会剧透），只更新正面状态。
@@ -99,6 +103,52 @@ def reset_front_state() -> None:
 def get_front_state() -> str:
     """返回当前正面状态。"""
     return _front_state
+
+
+def _card_key_of(card) -> str | None:
+    """从卡片对象取缓存键 guid:ord；失败返回 None。"""
+    if card is None:
+        return None
+    try:
+        ctx = extract_card_context(card)
+        return TaskStore._key(ctx["guid"], ctx["ord"])
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _entry_for_card(card) -> dict | None:
+    """读当前卡在 TaskStore 的条目；无 card / 无条目返回 None。"""
+    key = _card_key_of(card)
+    if key is None:
+        return None
+    try:
+        raw_guid, _, raw_ord = key.rpartition(":")
+        return get_task_manager().store.get(raw_guid, int(raw_ord))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _discard_by_key(key: str | None) -> bool:
+    """作废 key 对应卡的录音/结果（丢弃，不提交）；key 为空返回 False。"""
+    if not key:
+        return False
+    raw_guid, sep, raw_ord = key.rpartition(":")
+    if not sep:
+        return False
+    try:
+        ord_ = int(raw_ord)
+    except ValueError:
+        return False
+    try:
+        return bool(get_task_manager().discard(raw_guid, ord_))
+    except Exception:  # noqa: BLE001
+        log.debug("discard：作废录音失败（已忽略）")
+        return False
+
+
+def _discard_by_card(card) -> bool:
+    """按卡片作废录音/结果；card 不可用时退回 _front_card_key。"""
+    return _discard_by_key(_card_key_of(card) or _front_card_key)
 
 
 # ---------------------------------------------------------------------------
@@ -118,26 +168,43 @@ def on_card_will_show(html: str, card, context: str) -> str:
 
 
 def on_show_question(card) -> None:
-    """reviewer_did_show_question 回调：复位正面状态并推送 idle（当前处于正面）。
+    """reviewer_did_show_question 回调：处理上一张卡未确认的录音，复位并推送正面状态。
 
-    aqt/mw 延迟 import；测试环境无 aqt 时安全跳过。
+    - 上一状态是 recording / confirming（切卡）：按「否」处理（丢弃、不提交）；
+    - 当前卡若此前已提交过（缓存 pending/ready）：正面显示已提交外观（灰按钮），
+      否则恢复普通待机（按钮可点）；
+    - aqt/mw 延迟 import；测试环境无 aqt 时安全跳过。
     """
-    global _showing_answer
+    global _showing_answer, _front_state, _front_card_key
     _showing_answer = False
+    prev_state = _front_state
+    prev_key = _front_card_key
+    if prev_state in ("recording", "confirming"):
+        _discard_by_key(prev_key)
     reset_front_state()
-    _push_front_state("idle", 0.0)
+    entry = _entry_for_card(card)
+    if entry is not None and entry.get("status") in ("pending", "ready"):
+        key = _card_key_of(card)
+        if key is not None:
+            _front_state = "submitted"
+            _front_card_key = key
+    _push_front_state(_front_state, 0.0)
 
 
 def on_show_answer(card) -> None:
     """reviewer_did_show_answer 回调：向反面注入/更新判分盒子（T11）。
 
-    读 TaskStore 缓存条目 → back_ui.resolve_display → render_box_html，
-    通过 mw.reviewer.web.eval 幂等替换单一容器 #av-back-box（不存在则追加到
-    #qa 容器，存在则替换其 outerHTML，绝不产生第二个盒子）。
+    - 若仍在 recording / confirming（未确认提交）：按「否」处理——丢弃录音、不提交，正面复位；
+    - 读 TaskStore 缓存条目 → back_ui.resolve_display → render_box_html，
+      通过 mw.reviewer.web.eval 幂等替换单一容器 #av-back-box（不存在则追加到
+      #qa 容器，存在则替换其 outerHTML，绝不产生第二个盒子）。
     非 Anki 环境（无 aqt/mw）静默返回。
     """
     global _showing_answer
     _showing_answer = True
+    if _front_state in ("recording", "confirming"):
+        _discard_by_card(card)
+        reset_front_state()
     try:
         from aqt import mw  # 延迟 import：仅 Anki 内可用
 
@@ -159,39 +226,91 @@ def handle_js_message(handled, message, context):
     """gui_hooks.webview_did_receive_js_message 过滤回调：pycmd 消息路由。
 
     - message 非 str 或不以 "av:" 开头 → 原样返回 handled；
-    - "av:front_toggle"：idle/submitted → start（进入录音）；recording → stop（提交）；
-      更新 _front_state，并把新状态推送到正面 WebView（指示灯/按钮/「正在录音…」计时）；
-      若本次进入 recording 且 context 携带 card，则发起后台判分任务（并记录当前卡键）；
-      若是 recording → stop（再次点击/按 V），则在后台通知服务立即停止录音；
+    - "av:front_toggle"：idle → 开始录音（状态 recording，并发起后台录音）；
+      recording → 停止（状态 confirming 待确认，并通知服务立即停止录音）；
+      confirming / submitted → 忽略（不改变状态）；
+    - "av:front_confirm_yes"：仅 confirming 有效——提交本次录音去转写判分 → submitted；
+      提交不可用（无卡片/无录音）时丢弃并复位 idle，返回 ok=False；
+    - "av:front_confirm_no"：仅 confirming 有效——丢弃本次录音（不提交、不转写）→ idle；
     - 其它 "av:xxx" → (True, {"ok": False, "error": f"unknown action: {message}"})。
     """
     global _front_state, _front_card_key
     if isinstance(message, str) and message.startswith("av:"):
         action = message[3:]
+        card = getattr(context, "card", None) if context is not None else None
         if action == "front_toggle":
-            event = "start" if _front_state in ("idle", "submitted") else "stop"
-            _front_state = front_ui.transition(_front_state, event)
-            card = getattr(context, "card", None) if context is not None else None
+            if _front_state == "idle":
+                _start_recording(card)
+                _push_front_state(_front_state, 0.0)
+                return (True, {"ok": True, "state": _front_state})
             if _front_state == "recording":
+                _front_state = front_ui.transition(_front_state, "stop")
+                _push_front_state(_front_state, 0.0)
                 if card is not None:
                     try:
-                        ctx = extract_card_context(card)
-                        _front_card_key = TaskStore._key(ctx["guid"], ctx["ord"])
-                    except Exception:  # noqa: BLE001  读卡失败不影响 UI
-                        log.debug("front_toggle：读取卡片上下文失败（已忽略）")
-                    try:
-                        start_card_evaluation(card)  # 返回 False（缓存命中）不算错误
-                    except Exception:  # noqa: BLE001  判分发起失败不影响 UI
-                        log.debug("front_toggle：发起后台判分失败（已忽略）")
-            elif event == "stop" and card is not None:
-                try:
-                    _request_stop(card)  # 再次点击＝手动停止录音，通知服务立即收尾
-                except Exception:  # noqa: BLE001  通知失败不影响 UI
-                    log.debug("front_toggle：通知停止录音失败（已忽略）")
+                        _request_stop(card)  # 手动停止：后台通知服务立即结束录音
+                    except Exception:  # noqa: BLE001  通知失败不影响 UI
+                        log.debug("front_toggle：通知停止录音失败（已忽略）")
+                return (True, {"ok": True, "state": _front_state})
+            # confirming / submitted：主按钮不可用，点击/快捷键不生效
+            return (True, {"ok": True, "state": _front_state})
+        if action == "front_confirm_yes":
+            if _front_state != "confirming":
+                return (True, {"ok": False, "state": _front_state})
+            if not _submit_confirmed(card):
+                _discard_by_card(card)
+                reset_front_state()
+                _push_front_state(_front_state, 0.0)
+                return (True, {"ok": False, "state": _front_state})
+            _front_state = front_ui.transition(_front_state, "yes")
+            _push_front_state(_front_state, 0.0)
+            return (True, {"ok": True, "state": _front_state})
+        if action == "front_confirm_no":
+            if _front_state != "confirming":
+                return (True, {"ok": False, "state": _front_state})
+            _front_state = front_ui.transition(_front_state, "no")
+            _discard_by_card(card)
+            _front_card_key = None
             _push_front_state(_front_state, 0.0)
             return (True, {"ok": True, "state": _front_state})
         return (True, {"ok": False, "error": f"unknown action: {message}"})
     return handled
+
+
+def _start_recording(card) -> None:
+    """idle → recording：记录当前卡键并在后台开启一轮录音（无 card 时仅推进 UI 状态）。"""
+    global _front_state, _front_card_key
+    _front_state = front_ui.transition(_front_state, "start")
+    if card is None:
+        return
+    key = _card_key_of(card)
+    if key is None:
+        return
+    _front_card_key = key
+    try:
+        ctx = extract_card_context(card)
+        get_task_manager().start_recording(
+            ctx["guid"],
+            ctx["ord"],
+            max_seconds=load_addon_config()["max_record_seconds"],
+        )
+    except Exception:  # noqa: BLE001  发起录音失败不影响 UI
+        log.debug("start_recording：发起后台录音失败（已忽略）")
+
+
+def _submit_confirmed(card) -> bool:
+    """confirming 点「是」：提交本次录音去转写判分；受理返回 True。"""
+    if card is None:
+        return False
+    try:
+        ctx = extract_card_context(card)
+        tm = get_task_manager()
+        return bool(
+            tm.submit_recording(ctx["guid"], ctx["ord"], ctx["front_html"], ctx["back_html"])
+        )
+    except Exception:  # noqa: BLE001
+        log.debug("submit_confirmed：提交录音失败（已忽略）")
+        return False
 
 
 # ---------------------------------------------------------------------------
@@ -236,7 +355,7 @@ def register_hooks(gui_hooks_obj) -> list:
 
 
 # ---------------------------------------------------------------------------
-# 后台判分任务管理（T10 / F7）
+# 后台任务管理（T10 / F7）
 # ---------------------------------------------------------------------------
 
 class TaskStore:
@@ -288,20 +407,36 @@ class TaskStore:
             return False
         return entry.get("status") in ("pending", "ready")
 
+    def remove(self, guid, ord_) -> bool:
+        """删除条目；返回是否曾存在。"""
+        with self._lock:
+            return self._data.pop(self._key(guid, ord_), None) is not None
+
     def clear(self) -> None:
         with self._lock:
             self._data.clear()
 
 
 class TaskManager:
-    """提交并管理后台判分任务。
+    """分阶段管理后台录音与判分任务。
 
-    - submit() 命中活跃缓存（pending/ready）时直接返回 False，不重复请求；
-    - 否则 set_pending 并执行判分：run_async=True 用后台守护线程，False 同步执行；
-    - 成功 → set_ready + on_update(guid, ord_, "ready", result)；
-    - ServiceError → set_failed；AUTH_FAILED 额外触发 on_auth_failed(err) 恰好一次
-      （不重试）；on_update(guid, ord_, "failed", 条目)；
-    - 其它异常 → 按 code="ERROR" 记失败，不向外抛出。
+    流程：start_recording（录音并暂存）→ stop（手动停）→
+          submit_recording（确认提交：转写+判分）或 discard（丢弃，不提交）。
+
+    - start_recording(guid, ord_, max_seconds=None) -> True：
+        生成 request_id 并记为该卡当前请求；异步调用 client.start_recording；
+        录音结束（静音/上限/停止）后回调 on_update(guid, ord_, "recorded", {"request_id": rid})；
+        录音失败按 AUTH_FAILED / ServiceError / ERROR 记失败并回调；
+    - stop(guid, ord_) -> bool：调用 client.stop_recording(rid)（失败吞掉返回 False）；
+    - submit_recording(guid, ord_, front_html, back_html) -> bool：
+        无当前请求或缓存已活跃（pending/ready）返回 False；否则置 pending 并异步调用
+        client.submit_recording(rid, ...)：成功 set_ready + 回调 ready；
+        AUTH_FAILED 额外触发 on_auth_failed 一次；其它失败记 failed + 回调 failed；
+    - discard(guid, ord_) -> bool：
+        作废本轮录音/结果——任务代号递增（使在途任务回调失效）+ 删缓存条目 +
+        清 request_id 并通知 client.discard_recording(rid)（run_async 时在后台线程发送）；
+        返回是否有缓存或在途请求被作废；
+    - 每次 submit/discard 都会改变任务代号，旧任务晚到的结果一律丢弃，不会覆盖新结果。
     """
 
     def __init__(
@@ -320,39 +455,37 @@ class TaskManager:
         self.on_auth_failed = on_auth_failed
         self.run_async = run_async
         self.max_seconds = max_seconds
-        # 每次提交生成一个 request_id，供服务端把「停止录音」请求对应到具体录音
+        # 每次录音生成一个 request_id，供录音/停止/提交/丢弃各接口关联同一次录音
         self.id_factory = id_factory or (lambda: uuid.uuid4().hex)
         self._request_ids: dict = {}
+        # 每个卡键的「任务代号」：start_recording / discard 递增；
+        # 在途任务完成时代号不匹配 → 丢弃结果（不写缓存、不回调）
+        self._epochs: dict = {}
         self._ids_lock = threading.Lock()
 
-    def submit(self, guid, ord_, front_html: str, back_html: str, max_seconds=None) -> bool:
-        """提交一次判分任务。
-
-        返回 True 表示已受理（新任务）；False 表示缓存命中（pending/ready），未重复请求。
-        """
-        if self.store.is_active(guid, ord_):
-            return False
-        self.store.set_pending(guid, ord_)
-        request_id = self.id_factory()
+    def _is_stale(self, key: str, epoch) -> bool:
         with self._ids_lock:
-            self._request_ids[TaskStore._key(guid, ord_)] = request_id
+            return self._epochs.get(key) != epoch
+
+    def start_recording(self, guid, ord_, max_seconds=None) -> bool:
+        """开启一轮录音（只录音并暂存，不转写不判分）；返回 True。"""
+        key = TaskStore._key(guid, ord_)
+        with self._ids_lock:
+            epoch = self._epochs.get(key, 0) + 1
+            self._epochs[key] = epoch
+            request_id = self.id_factory()
+            self._request_ids[key] = request_id
+        self.store.remove(guid, ord_)  # 新一轮录音：清掉该卡旧缓存
+        ms = max_seconds if max_seconds is not None else self.max_seconds
+        args = (guid, ord_, request_id, ms, epoch)
         if self.run_async:
-            threading.Thread(
-                target=self._run,
-                args=(guid, ord_, front_html, back_html, max_seconds, request_id),
-                daemon=True,
-            ).start()
+            threading.Thread(target=self._run_start, args=args, daemon=True).start()
         else:
-            self._run(guid, ord_, front_html, back_html, max_seconds, request_id)
+            self._run_start(*args)
         return True
 
     def stop(self, guid, ord_) -> bool:
-        """通知服务立即停止该卡进行中的录音。
-
-        - 无进行中任务 → 返回 False；
-        - 有 → 调用 client.stop_recording(request_id)，成功返回 True；
-          调用异常吞掉并返回 False（停止失败不影响后续判分流程）。
-        """
+        """通知服务立即停止该卡进行中的录音（无当前请求/调用失败返回 False）。"""
         key = TaskStore._key(guid, ord_)
         with self._ids_lock:
             request_id = self._request_ids.get(key)
@@ -365,31 +498,98 @@ class TaskManager:
             log.debug("停止录音请求失败（guid=%s, ord=%s）：%s", guid, ord_, exc)
             return False
 
-    def _run(
-        self, guid, ord_, front_html: str, back_html: str, max_seconds=None, request_id=None
-    ) -> None:
-        """执行体：调用服务判分并更新缓存与回调；任何异常不外泄。"""
-        ms = max_seconds if max_seconds is not None else self.max_seconds
+    def submit_recording(self, guid, ord_, front_html: str, back_html: str) -> bool:
+        """确认提交本次录音：对暂存录音转写 + 判分；已受理返回 True。"""
+        key = TaskStore._key(guid, ord_)
+        with self._ids_lock:
+            request_id = self._request_ids.get(key)
+            epoch = self._epochs.get(key)
+        if not request_id or epoch is None:
+            return False
+        if self.store.is_active(guid, ord_):
+            return False
+        self.store.set_pending(guid, ord_)
+        args = (guid, ord_, request_id, front_html, back_html, epoch)
+        if self.run_async:
+            threading.Thread(target=self._run_submit, args=args, daemon=True).start()
+        else:
+            self._run_submit(*args)
+        return True
+
+    def discard(self, guid, ord_) -> bool:
+        """作废该卡当前录音/结果（丢弃不提交）：删缓存 + 在途任务失效 + 通知服务丢弃音频。"""
+        key = TaskStore._key(guid, ord_)
+        with self._ids_lock:
+            self._epochs[key] = self._epochs.get(key, 0) + 1
+            request_id = self._request_ids.pop(key, None)
+        removed = self.store.remove(guid, ord_)
+        had = removed or request_id is not None
+        if request_id:
+            def _send() -> None:
+                try:
+                    self.client.discard_recording(request_id)
+                except Exception as exc:  # noqa: BLE001  丢弃通知失败不影响本地状态
+                    log.debug("丢弃录音请求失败（已忽略）：%s", exc)
+
+            if self.run_async:
+                threading.Thread(target=_send, daemon=True).start()
+            else:
+                _send()
+        return had
+
+    def _run_start(self, guid, ord_, request_id, max_seconds, epoch) -> None:
+        """录音阶段执行体：调用 client.start_recording，结束后回调 recorded。"""
+        key = TaskStore._key(guid, ord_)
         try:
-            result = self.client.record_and_evaluate(
-                front_html, back_html, ms, request_id=request_id
-            )
-            self.store.set_ready(guid, ord_, result)
+            res = self.client.start_recording(request_id, max_seconds)
+            if self._is_stale(key, epoch):
+                return
+            if isinstance(res, dict) and res.get("discarded"):
+                return  # 服务端已丢弃（如被取消），不再进入待确认
             if self.on_update is not None:
-                self.on_update(guid, ord_, "ready", result)
+                self.on_update(guid, ord_, "recorded", {"request_id": request_id})
         except ServiceError as exc:
+            if self._is_stale(key, epoch):
+                return
             self.store.set_failed(guid, ord_, exc.code, exc.message)
             if exc.code == "AUTH_FAILED" and self.on_auth_failed is not None:
                 self.on_auth_failed(exc)
             if self.on_update is not None:
                 self.on_update(guid, ord_, "failed", self.store.get(guid, ord_))
         except Exception as exc:  # noqa: BLE001  兜底：任何异常都记为失败，不抛出
+            if self._is_stale(key, epoch):
+                return
+            log.warning("录音任务异常（guid=%s, ord=%s）：%s", guid, ord_, exc)
+            self.store.set_failed(guid, ord_, "ERROR", str(exc))
+            if self.on_update is not None:
+                self.on_update(guid, ord_, "failed", self.store.get(guid, ord_))
+
+    def _run_submit(self, guid, ord_, request_id, front_html, back_html, epoch) -> None:
+        """确认提交执行体：调用 client.submit_recording，写缓存并回调 ready/failed。"""
+        key = TaskStore._key(guid, ord_)
+        try:
+            result = self.client.submit_recording(request_id, front_html, back_html)
+            if self._is_stale(key, epoch):
+                return
+            self.store.set_ready(guid, ord_, result)
+            if self.on_update is not None:
+                self.on_update(guid, ord_, "ready", result)
+        except ServiceError as exc:
+            if self._is_stale(key, epoch):
+                return
+            self.store.set_failed(guid, ord_, exc.code, exc.message)
+            if exc.code == "AUTH_FAILED" and self.on_auth_failed is not None:
+                self.on_auth_failed(exc)
+            if self.on_update is not None:
+                self.on_update(guid, ord_, "failed", self.store.get(guid, ord_))
+        except Exception as exc:  # noqa: BLE001  兜底：任何异常都记为失败，不抛出
+            if self._is_stale(key, epoch):
+                return
             log.warning("判分任务异常（guid=%s, ord=%s）：%s", guid, ord_, exc)
             self.store.set_failed(guid, ord_, "ERROR", str(exc))
             if self.on_update is not None:
                 self.on_update(guid, ord_, "failed", self.store.get(guid, ord_))
         finally:
-            key = TaskStore._key(guid, ord_)
             with self._ids_lock:
                 if self._request_ids.get(key) == request_id:
                     self._request_ids.pop(key, None)
@@ -431,18 +631,13 @@ def get_task_manager():
     return _task_manager
 
 
-def start_card_evaluation(card, task_manager=None) -> bool:
-    """对当前卡发起一次后台判分任务。
-
-    返回 True 表示已受理；False 表示缓存命中（pending/ready），不视为错误。
-    """
+def start_card_recording(card, task_manager=None) -> bool:
+    """对当前卡开启一轮后台录音（只录音并暂存，确认「是」后才提交判分）。"""
     ctx = extract_card_context(card)
     tm = task_manager if task_manager is not None else get_task_manager()
-    return tm.submit(
+    return tm.start_recording(
         ctx["guid"],
         ctx["ord"],
-        ctx["front_html"],
-        ctx["back_html"],
         max_seconds=load_addon_config()["max_record_seconds"],
     )
 
@@ -491,7 +686,7 @@ def _run_on_main(fn) -> bool:
 
 
 def _push_front_state(state: str, elapsed: float = 0.0) -> None:
-    """把正面状态推送到正面 WebView（指示灯 / 按钮 / 「正在录音…」文案 / 计时）。
+    """把正面状态推送到正面 WebView（指示灯 / 按钮 / 文案 / 计时）。
 
     经 _run_on_main 调度到主线程执行；非 Anki 环境静默跳过。
     """
@@ -540,30 +735,33 @@ def _eval_back_box(html: str) -> None:
 
 
 def _on_task_update(guid, ord_, status: str, payload) -> None:
-    """TaskManager.on_update 真实实现：根据当前所处页面更新正面状态 / 反面盒子。
+    """TaskManager.on_update 真实实现：根据阶段更新正面状态 / 反面判分盒。
 
-    - 仅当已翻到反面（_showing_answer=True）才向 WebView 注入反面判分盒，
-      避免用户还在正面时把结果直接显示在正面（剧透）；
-    - 若仍在正面且该卡仍在录音（如静音自动停/达上限）：ready → 推 submitted，
-      failed → 复位 idle（可重录），计时随状态推送停止；
+    - status == "recorded"：录音结束（静音自动停/达上限/停止响应）；若正面仍在
+      recording 且属于当前卡 → 进入 confirming（待确认）；其它情况忽略；
+    - status == "ready"：确认提交后的判分结果；仅在已翻到反面才注入判分盒
+      （仍在正面绝不注入，防剧透；正面保持已提交外观）；
+    - status == "failed"：若仍在 recording / confirming 且属于当前卡 → 复位 idle（可重录）；
+      已翻到反面则渲染错误盒子；
     - aqt 不可用（测试环境）时静默跳过，不报错。
     """
     global _front_state
     try:
+        if status == "recorded":
+            if _front_state == "recording" and _front_card_key == TaskStore._key(guid, ord_):
+                _front_state = front_ui.transition(_front_state, "silence_stop")
+                _push_front_state(_front_state, 0.0)
+            return
+
         if status == "ready":
             entry = {"status": "ready", "result": payload}
         else:
             entry = payload if isinstance(payload, dict) else {"status": "failed"}
 
-        # 正面状态收尾（当前卡且仍在 recording 时才动正面）
-        if status in ("ready", "failed") and _front_state == "recording" \
+        if status == "failed" and _front_state in ("recording", "confirming") \
                 and _front_card_key == TaskStore._key(guid, ord_):
-            if status == "failed":
-                reset_front_state()
-                _push_front_state("idle", 0.0)
-            else:
-                _front_state = "submitted"
-                _push_front_state("submitted", 0.0)
+            reset_front_state()
+            _push_front_state("idle", 0.0)
 
         if not _showing_answer:
             return

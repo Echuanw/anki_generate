@@ -6,7 +6,10 @@
       GET  /health
       POST /evaluate            （front_html, back_html, transcript）
       POST /record_and_evaluate （front_html, back_html, max_seconds, request_id）
+      POST /record_start        （request_id, max_seconds）录音并暂存 WAV（不转写不判分）
       POST /record_stop         （request_id）通知服务立即停止进行中的录音
+      POST /record_submit       （request_id, front_html, back_html）确认提交：转写 + 判分
+      POST /record_discard      （request_id）丢弃暂存 WAV / 取消进行中的录音
 
 约定（docs/语音判题/语音判题-架构设计.md 第 8 节）：
   - 非 200 响应尽量解析 JSON body 的 "code" / "error"；
@@ -146,3 +149,22 @@ class VoiceServiceClient:
     def stop_recording(self, request_id: str) -> dict:
         """POST /record_stop：通知服务立即停止 request_id 对应的进行中录音。"""
         return self._request("POST", "/record_stop", {"request_id": request_id})
+
+    def start_recording(self, request_id: str, max_seconds: float | None = None) -> dict:
+        """POST /record_start：开始一轮录音并暂存 WAV（响应在录音结束时返回，不转写不判分）。"""
+        payload: dict = {"request_id": request_id}
+        if max_seconds is not None:
+            payload["max_seconds"] = max_seconds
+        return self._request("POST", "/record_start", payload)
+
+    def submit_recording(self, request_id: str, front_html: str, back_html: str) -> dict:
+        """POST /record_submit：确认提交，对暂存的录音做转写 + 判分，返回判分结果。"""
+        return self._request(
+            "POST",
+            "/record_submit",
+            {"request_id": request_id, "front_html": front_html, "back_html": back_html},
+        )
+
+    def discard_recording(self, request_id: str) -> dict:
+        """POST /record_discard：丢弃本次录音（不提交、不转写、不判分）。"""
+        return self._request("POST", "/record_discard", {"request_id": request_id})

@@ -215,9 +215,16 @@ def test_on_show_answer_without_recording_shows_neutral_hint_without_service_cal
             )
 
     class _BoomClient:
+        def start_recording(self, *args, **kwargs):
+            raise AssertionError("未录音翻面不应调用录音/判分服务")
+
         def record_and_evaluate(self, *args, **kwargs):
             raise AssertionError("未录音翻面不应调用判分服务")
 
+        def submit_recording(self, *args, **kwargs):
+            raise AssertionError("未录音翻面不应调用判分服务")
+
+    controller.reset_front_state()
     controller.set_task_manager(
         controller.TaskManager(_BoomClient(), store=controller.TaskStore(), run_async=False)
     )
@@ -228,6 +235,7 @@ def test_on_show_answer_without_recording_shows_neutral_hint_without_service_cal
     finally:
         controller.set_task_manager(None)
         controller._showing_answer = False
+        controller.reset_front_state()
 
     # on_show_answer 本身允许在主线程直接 eval 或经 run_on_main；这里禁止在其它线程执行
     mw.taskman.drain()
@@ -239,8 +247,8 @@ def test_on_show_answer_without_recording_shows_neutral_hint_without_service_cal
     assert "av-spinner" not in js
 
 
-def test_on_task_update_while_on_question_updates_front_only_no_back_box(fake_aqt):
-    """后台任务完成时若用户仍在正面：只把正面推到 submitted，绝不向正面注入判分盒（防剧透）。"""
+def test_on_task_update_recorded_while_on_question_moves_to_confirming_no_back_box(fake_aqt):
+    """后台录音结束时若用户仍在正面：只把正面推到 confirming（待确认），绝不注入判分盒。"""
     from anki_addon import controller
 
     mw, _ = fake_aqt
@@ -249,16 +257,36 @@ def test_on_task_update_while_on_question_updates_front_only_no_back_box(fake_aq
     controller._front_state = "recording"
     controller._front_card_key = controller.TaskStore._key("guid-x", 0)
     try:
-        _run_in_worker(lambda: controller._on_task_update("guid-x", 0, "ready", RESULT))
+        _run_in_worker(
+            lambda: controller._on_task_update("guid-x", 0, "recorded", {"request_id": "rid"})
+        )
         mw.taskman.drain()
-        assert controller.get_front_state() == "submitted"
+        assert controller.get_front_state() == "confirming"
         evals = mw.reviewer.web.eval_log
         assert len(evals) == 1, "在正面时只应推送一次正面状态"
         ident, js = evals[0]
         assert ident == threading.get_ident(), "正面状态推送应在主线程执行"
-        assert "__avFrontSetState" in js and "submitted" in js
+        assert "__avFrontSetState" in js and "confirming" in js
         assert "av-back-box" not in js, "仍在正面时不得注入反面判分盒（会剧透）"
         assert "识别文本" not in js and "标准答案" not in js
+    finally:
+        controller.reset_front_state()
+
+
+def test_on_task_update_ready_while_on_question_does_not_inject_back_box(fake_aqt):
+    """用户尚未翻面时「是」提交后的判分结果就绪：正面保持已提交外观，不注入反面盒（防剧透）。"""
+    from anki_addon import controller
+
+    mw, _ = fake_aqt
+    controller._showing_answer = False
+    controller.reset_front_state()
+    controller._front_state = "submitted"
+    controller._front_card_key = controller.TaskStore._key("guid-x", 0)
+    try:
+        _run_in_worker(lambda: controller._on_task_update("guid-x", 0, "ready", RESULT))
+        mw.taskman.drain()
+        assert controller.get_front_state() == "submitted"
+        assert mw.reviewer.web.eval_log == [], "仍在正面时不得推送任何内容（尤其判分盒）"
     finally:
         controller.reset_front_state()
 
@@ -286,7 +314,7 @@ def test_on_task_update_failed_on_question_resets_front_to_idle(fake_aqt):
 
 
 def test_on_task_update_ignores_stale_card_on_question(fake_aqt):
-    """属于上一张卡的任务完成时，不应改动当前新卡的正面状态。"""
+    """属于上一张卡的后台回调不应改动当前新卡的正面状态。"""
     from anki_addon import controller
 
     mw, _ = fake_aqt
@@ -295,7 +323,8 @@ def test_on_task_update_ignores_stale_card_on_question(fake_aqt):
     controller._front_state = "recording"
     controller._front_card_key = controller.TaskStore._key("guid-new", 0)
     try:
-        controller._on_task_update("guid-old", 0, "ready", RESULT)
+        controller._on_task_update("guid-old", 0, "recorded", {"request_id": "rid"})
+        controller._on_task_update("guid-old", 0, "failed", {"status": "failed"})
         mw.taskman.drain()
         assert controller.get_front_state() == "recording"
         assert mw.reviewer.web.eval_log == []
@@ -304,7 +333,7 @@ def test_on_task_update_ignores_stale_card_on_question(fake_aqt):
 
 
 def test_front_toggle_pushes_state_to_webview(fake_aqt):
-    """正面点击录音/停止：控制器必须把新状态推送到正面 WebView（指示灯/文案/计时才会变）。"""
+    """正面操作：录音/停止（待确认）/点是提交 都必须把新状态推送到正面 WebView。"""
     from anki_addon import controller
 
     mw, _ = fake_aqt
@@ -331,15 +360,25 @@ def test_front_toggle_pushes_state_to_webview(fake_aqt):
 
     class _FakeTM:
         def __init__(self):
-            self.submits = []
+            self.start_records = []
             self.stops = []
+            self.submits = []
+            self.discards = []
 
-        def submit(self, guid, ord_, front_html, back_html, max_seconds=None):
-            self.submits.append((guid, ord_))
+        def start_recording(self, guid, ord_, max_seconds=None):
+            self.start_records.append((guid, ord_))
             return True
 
         def stop(self, guid, ord_):
             self.stops.append((guid, ord_))
+            return True
+
+        def submit_recording(self, guid, ord_, front_html, back_html):
+            self.submits.append((guid, ord_))
+            return True
+
+        def discard(self, guid, ord_):
+            self.discards.append((guid, ord_))
             return True
 
     tm = _FakeTM()
@@ -353,11 +392,20 @@ def test_front_toggle_pushes_state_to_webview(fake_aqt):
         assert "__avFrontSetState" in js and "recording" in js
 
         handled, _ = controller.handle_js_message((False, None), "av:front_toggle", _Ctx())
-        assert handled is True and controller.get_front_state() == "submitted"
+        assert handled is True and controller.get_front_state() == "confirming"
         mw.taskman.drain()
         assert len(mw.reviewer.web.eval_log) == 2
         _, js2 = mw.reviewer.web.eval_log[1]
-        assert "__avFrontSetState" in js2 and "submitted" in js2
+        assert "__avFrontSetState" in js2 and "confirming" in js2
+
+        handled, _ = controller.handle_js_message((False, None), "av:front_confirm_yes", _Ctx())
+        assert handled is True and controller.get_front_state() == "submitted"
+        mw.taskman.drain()
+        assert len(mw.reviewer.web.eval_log) == 3
+        _, js3 = mw.reviewer.web.eval_log[2]
+        assert "__avFrontSetState" in js3 and "submitted" in js3
+        assert tm.submits == [("guid-front", 0)]
+        assert tm.discards == []
     finally:
         controller.reset_front_state()
         controller.set_task_manager(None)

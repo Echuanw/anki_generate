@@ -360,6 +360,210 @@ def test_record_without_request_id_should_stop_always_false():
     assert seen["v"] is False
 
 
+# --------------- 三步式：/record_start / record_submit / discard ---------- #
+def _make_client_reuse(app):
+    return TestClient(app)
+
+
+def test_staged_record_start_only_records_and_submit_scores():
+    ev = FakeEvoice(text="整体规划还有整体控制")
+    rec_calls = []
+
+    def rec(ms, should_stop=None):
+        rec_calls.append(ms)
+        return WAV
+
+    client, llm_calls = _make_client(recorder=rec, evoice_client=ev)
+    r = client.post("/record_start", json={"request_id": "rid-s1", "max_seconds": 12})
+    assert r.status_code == 200
+    assert r.json() == {"ok": True, "discarded": False}
+    assert rec_calls == [12]
+    assert ev.calls == [], "record_start 只录音，不应触发转写"
+    assert llm_calls == [], "record_start 不应触发判分"
+
+    s = client.post(
+        "/record_submit",
+        json={"request_id": "rid-s1", "front_html": FRONT_2, "back_html": BACK_2},
+    )
+    assert s.status_code == 200
+    body = s.json()
+    assert body["transcript"] == "整体规划还有整体控制"
+    assert [x["verdict"] for x in body["results"]] == ["correct", "correct"]
+    assert ev.calls == [WAV]
+    assert len(llm_calls) == 1
+
+    # 暂存音频一次性消费：重复提交 409 NO_RECORDING，不再转写
+    again = client.post(
+        "/record_submit",
+        json={"request_id": "rid-s1", "front_html": FRONT_2, "back_html": BACK_2},
+    )
+    assert again.status_code == 409
+    assert again.json()["code"] == "NO_RECORDING"
+    assert len(ev.calls) == 1
+
+
+def test_staged_record_discard_drops_audio_without_transcribing():
+    ev = FakeEvoice()
+    client, llm_calls = _make_client(recorder=lambda ms, should_stop=None: WAV, evoice_client=ev)
+    assert client.post("/record_start", json={"request_id": "rid-d1"}).status_code == 200
+    d = client.post("/record_discard", json={"request_id": "rid-d1"})
+    assert d.status_code == 200 and d.json() == {"ok": True, "discarded": True}
+    # 丢弃后提交失败，且整个过程不转写、不判分
+    s = client.post(
+        "/record_submit",
+        json={"request_id": "rid-d1", "front_html": FRONT_2, "back_html": BACK_2},
+    )
+    assert s.status_code == 409 and s.json()["code"] == "NO_RECORDING"
+    assert ev.calls == [] and llm_calls == [], "点击否后不得转写或判分"
+
+
+def test_staged_record_discard_unknown_id_is_idempotent():
+    client, _ = _make_client(recorder=lambda ms, should_stop=None: WAV)
+    r = client.post("/record_discard", json={"request_id": "nope"})
+    assert r.status_code == 200
+    assert r.json() == {"ok": True, "discarded": False}
+
+
+def test_staged_record_start_after_discard_does_not_record():
+    """丢弃请求先于录音请求到达：同 id 录音应直接放弃，不打开麦克风。"""
+    rec_calls = []
+    client, _ = _make_client(
+        recorder=lambda ms, should_stop=None: (rec_calls.append(ms), WAV)[1]
+    )
+    d = client.post("/record_discard", json={"request_id": "rid-early-discard"})
+    assert d.status_code == 200 and d.json() == {"ok": True, "discarded": False}
+    r = client.post("/record_start", json={"request_id": "rid-early-discard"})
+    assert r.status_code == 200 and r.json() == {"ok": True, "discarded": True}
+    assert rec_calls == [], "先到的丢弃请求应让同 id 的录音立即放弃（不开麦）"
+    s = client.post(
+        "/record_submit",
+        json={"request_id": "rid-early-discard", "front_html": FRONT_2, "back_html": BACK_2},
+    )
+    assert s.status_code == 409 and s.json()["code"] == "NO_RECORDING"
+
+
+def test_staged_record_start_default_max_seconds_from_config():
+    rec_calls = []
+    client, _ = _make_client(
+        recorder=lambda ms, should_stop=None: (rec_calls.append(ms), WAV)[1],
+        evoice_client=FakeEvoice(),
+    )
+    r = client.post("/record_start", json={"request_id": "rid-def"})
+    assert r.status_code == 200
+    assert rec_calls == [60]
+
+
+def test_staged_record_start_recorder_failure_returns_503():
+    def bad_recorder(max_seconds, should_stop=None):
+        raise RecorderError("录音设备打不开")
+
+    client, _ = _make_client(recorder=bad_recorder)
+    r = client.post("/record_start", json={"request_id": "rid-bad"})
+    assert r.status_code == 503
+    body = r.json()
+    assert body["code"] == "RECORD_FAILED" and body["error"]
+
+
+def test_staged_record_submit_auth_failed_returns_401_and_skips_llm():
+    ev = FakeEvoice(exc=EvoiceAuthError("口令失效", code="AUTH_FAILED"))
+    client, llm_calls = _make_client(recorder=lambda ms, should_stop=None: WAV, evoice_client=ev)
+    assert client.post("/record_start", json={"request_id": "rid-auth"}).status_code == 200
+    s = client.post(
+        "/record_submit",
+        json={"request_id": "rid-auth", "front_html": FRONT_2, "back_html": BACK_2},
+    )
+    assert s.status_code == 401
+    assert s.json()["code"] == "AUTH_FAILED"
+    assert llm_calls == [], "鉴权失败后不应继续调用判分"
+
+
+def test_staged_record_stop_then_submit_uses_stored_audio():
+    started = threading.Event()
+    finished = threading.Event()
+
+    def rec(ms, should_stop=None):
+        started.set()
+        deadline = time.time() + 5.0
+        while time.time() < deadline and not (should_stop and should_stop()):
+            time.sleep(0.01)
+        finished.set()
+        return WAV
+
+    ev = FakeEvoice(text="整体规划还有整体控制")
+
+    def fake_llm(messages):
+        return _llm_json(("correct", "correct"))
+
+    app = server.create_app(_dead_cfg(), recorder=rec, evoice_client=ev, llm_call=fake_llm)
+    c_start = TestClient(app)
+    c_ctrl = TestClient(app)
+    out = {}
+
+    def do_start():
+        r = c_start.post("/record_start", json={"request_id": "rid-live", "max_seconds": 30})
+        out["status"] = r.status_code
+        out["body"] = r.json()
+
+    t = threading.Thread(target=do_start)
+    t.start()
+    assert started.wait(3.0), "录音应已开始"
+    rs = c_ctrl.post("/record_stop", json={"request_id": "rid-live"})
+    assert rs.status_code == 200 and rs.json()["stopped"] is True
+    assert finished.wait(3.0), "停止事件应让录音立即返回"
+    t.join(5.0)
+    assert out["status"] == 200
+    assert out["body"] == {"ok": True, "discarded": False}
+
+    s = c_ctrl.post(
+        "/record_submit",
+        json={"request_id": "rid-live", "front_html": FRONT_2, "back_html": BACK_2},
+    )
+    assert s.status_code == 200
+    assert s.json()["transcript"] == "整体规划还有整体控制"
+    assert ev.calls == [WAV]
+
+
+def test_staged_record_discard_while_recording_stops_and_drops():
+    started = threading.Event()
+    finished = threading.Event()
+
+    def rec(ms, should_stop=None):
+        started.set()
+        deadline = time.time() + 5.0
+        while time.time() < deadline and not (should_stop and should_stop()):
+            time.sleep(0.01)
+        finished.set()
+        return WAV
+
+    ev = FakeEvoice()
+    app = server.create_app(_dead_cfg(), recorder=rec, evoice_client=ev)
+    c_start = TestClient(app)
+    c_ctrl = TestClient(app)
+    out = {}
+
+    def do_start():
+        r = c_start.post("/record_start", json={"request_id": "rid-cancel", "max_seconds": 30})
+        out["status"] = r.status_code
+        out["body"] = r.json()
+
+    t = threading.Thread(target=do_start)
+    t.start()
+    assert started.wait(3.0)
+    d = c_ctrl.post("/record_discard", json={"request_id": "rid-cancel"})
+    assert d.status_code == 200 and d.json() == {"ok": True, "discarded": True}
+    assert finished.wait(3.0), "丢弃应同时让进行中的录音立即停止"
+    t.join(5.0)
+    assert out["status"] == 200
+    assert out["body"] == {"ok": True, "discarded": True}, "被丢弃的录音不应暂存"
+
+    s = c_ctrl.post(
+        "/record_submit",
+        json={"request_id": "rid-cancel", "front_html": FRONT_2, "back_html": BACK_2},
+    )
+    assert s.status_code == 409 and s.json()["code"] == "NO_RECORDING"
+    assert ev.calls == [], "丢弃的录音不得转写"
+
+
 def test_module_import_does_not_require_config_file():
     # server 模块已在测试顶部导入成功即证明不在导入期加载 config.json
     assert hasattr(server, "create_app")
