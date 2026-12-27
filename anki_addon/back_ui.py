@@ -104,9 +104,7 @@ def render_back_state(
         return {"state": state, "text": _NO_RECORD_TEXT, "spinner": False, "led": "gray",
                 "html": render_box_html(state, elapsed, result, error)}
     # error
-    text = "转写失败，请检查口令或服务"
-    if error:
-        text = f"{text}（{error}）"
+    text = _error_text(error)
     return {"state": state, "text": text, "spinner": False, "led": "red",
             "html": render_box_html(state, elapsed, result, error)}
 
@@ -175,12 +173,34 @@ def _result_inner_html(result: dict | None, degraded: bool) -> str:
     return "".join(parts)
 
 
-def _error_inner_html(error: str) -> str:
-    """异常态内部 HTML。"""
-    text = "转写失败，请检查口令或服务"
+def _error_text(error) -> str:
+    """按错误来源区分失败文案。
+
+    - error 为 dict：code == "SERVICE_UNAVAILABLE" / "AUTH_FAILED" 用专属文案；
+      其余用通用文案，message 非空时附（message）。
+    - error 为普通字符串：通用文案 + 非空时附（字符串）。
+    - error 为空：通用文案。
+    """
+    generic = "转写失败，请检查口令或服务"
+    if isinstance(error, dict):
+        code = str(error.get("code") or "")
+        message = str(error.get("message") or "")
+        if code == "SERVICE_UNAVAILABLE":
+            return "判分服务未启动，请先运行 scripts\\start_service.bat"
+        if code == "AUTH_FAILED":
+            return "evoice 口令失效，请检查本地口令配置"
+        if message:
+            return f"{generic}（{message}）"
+        return generic
     if error:
-        text = f"{text}（{escape(str(error))}）"
-    return f'<div class="av-error">{text}</div>'
+        return f"{generic}（{error}）"
+    return generic
+
+
+def _error_inner_html(error) -> str:
+    """异常态内部 HTML。"""
+    text = _error_text(error)
+    return f'<div class="av-error">{escape(text)}</div>'
 
 
 def render_box_html(
@@ -228,5 +248,6 @@ def resolve_display(entry: dict | None) -> tuple:
         if isinstance(result, dict) and result.get("degraded"):
             return ("degraded", result)
         return ("result", result)
-    # failed 或未知状态：一律落到异常文案，避免无限转圈。
-    return ("error", None)
+    # failed 或未知状态：保留 code/message 供渲染层区分文案，避免无限转圈。
+    return ("error", {"code": str(entry.get("code") or "ERROR"),
+                      "message": str(entry.get("message") or "")})

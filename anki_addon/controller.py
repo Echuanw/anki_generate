@@ -143,7 +143,10 @@ def on_show_answer(card) -> None:
         ctx = extract_card_context(card)
         entry = get_task_manager().store.get(ctx["guid"], ctx["ord"])
         state, result = back_ui.resolve_display(entry)
-        html = back_ui.render_box_html(state, 0.0, result)
+        if state == "error":
+            html = back_ui.render_box_html(state, 0.0, None, result)
+        else:
+            html = back_ui.render_box_html(state, 0.0, result)
         _eval_back_box(html)
     except Exception:  # noqa: BLE001  非 Anki 环境 / reviewer 未就绪时忽略
         log.debug("on_show_answer：注入反面判分盒子失败（非 Anki 环境可忽略）")
@@ -454,7 +457,10 @@ def _on_task_update(guid, ord_, status: str, payload) -> None:
         else:
             entry = payload if isinstance(payload, dict) else {"status": "failed"}
         state, result = back_ui.resolve_display(entry)
-        html = back_ui.render_box_html(state, 0.0, result)
+        if state == "error":
+            html = back_ui.render_box_html(state, 0.0, None, result)
+        else:
+            html = back_ui.render_box_html(state, 0.0, result)
         _eval_back_box(html)
     except Exception:  # noqa: BLE001  非 Anki 环境 / reviewer 未就绪时忽略
         log.debug("on_task_update：推送反面更新失败（非 Anki 环境可忽略）")

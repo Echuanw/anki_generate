@@ -14,7 +14,11 @@
         * scoring：text "打分中… {mm:ss}"，spinner True，led "blue"
         * result：text "判分完成"，spinner False，led "green"
         * degraded：text "LLM 不可用，已降级"，spinner False
-        * error：text "转写失败，请检查口令或服务"（如传入 error 可附在其后），spinner False，led "red"
+        * error：按错误来源区分主文案（error 可传 dict {"code","message"} 或 str 附注），spinner False，led "red"
+            - code == "SERVICE_UNAVAILABLE" → 主文案「判分服务未启动，请先运行 scripts\\start_service.bat」
+            - code == "AUTH_FAILED"         → 主文案「evoice 口令失效，请检查本地口令配置」
+            - 其它 code / 未知 / 空           → 主文案「转写失败，请检查口令或服务」，message 非空时附在括号里
+            - error 为裸字符串时保持旧行为：通用主文案后附括号注记
         * no_record：text "未录音，本次不判分"，spinner False，led "gray"（中性灰、不转圈）
         * html 为对应 `render_box_html(...)` 的返回值；result/degraded 需有 result dict。
         非法 state 抛 ValueError。
@@ -28,7 +32,7 @@
             - 总体结论（class="av-summary"）显示 result["summary"]
             - 建议评分：含「建议评分」字样与 suggested_button（again→再次/重来，good→良好，easy→容易）
             - degraded=True 时额外含「LLM 不可用，已降级」
-        * error 态内部显示「转写失败，请检查口令或服务」
+        * error 态内部显示与 render_back_state 相同的主文案（按 code 区分，见上）
         * no_record 态内部显示「未录音，本次不判分」：中性灰文案（color 为灰），不含 spinner/加载动画
         * 所有动态文本必须 HTML 转义（如 transcript 含 `<script>` 不得出现原样标签）
         * 所有加载态 HTML 中必须含 class="av-spinner"
@@ -36,7 +40,8 @@
         * None → ("no_record", None)（未录音直接翻面：不调服务、中性提示、绝不无限转圈）
         * {"status": "pending"} → ("starting_model", None)
         * {"status": "ready", "result": r} → ("degraded", r) if r.get("degraded") else ("result", r)
-        * {"status": "failed", ...} → ("error", None)（任何失败码都落到该文案，不无限转圈）
+        * {"status": "failed", "code": c, "message": m} → ("error", {"code": c 或 "ERROR", "message": m 或 ""})
+          （保留失败原因供文案区分：服务未启动 / 口令失效 / 其它；不无限转圈）
 controller.py（反面注入逻辑，Anki 内验证为主，测试只验证消息路由不变）：
   - on_show_answer(card) 若 aqt 可用：读 extract_card_context(card) 的 (guid, ord)，从 TaskManager 的 store
     取条目，调用 back_ui.resolve_display 得到 (state,result)，通过 mw.reviewer.web.eval 注入/更新 #av-back-box
@@ -134,12 +139,63 @@ def test_degraded_state_has_marker():
 
 
 def test_error_state_text():
-    r = back_ui.render_back_state("error", 0, error="AUTH_FAILED")
+    # 裸字符串 error 保持旧行为：通用主文案 + 括号附注
+    r = back_ui.render_back_state("error", 0, error="连接超时")
     assert r["spinner"] is False
     assert r["led"] == "red"
     assert "转写失败，请检查口令或服务" in r["text"]
+    assert "连接超时" in r["text"]
     assert "转写失败，请检查口令或服务" in r["html"]
     assert "av-spinner" not in r["html"]
+    assert _count_box(r["html"]) == 1
+
+
+def test_error_state_escapes_dynamic_message_html():
+    """error 的 message 属于动态文本：注入 HTML 时必须转义。"""
+    err = {"code": "TRANSCRIBE_FAILED", "message": '<script>alert("x")</script>'}
+    r = back_ui.render_back_state("error", 0, error=err)
+    assert "<script>alert" not in r["html"]
+    assert "&lt;script&gt;" in r["html"]
+    assert _count_box(r["html"]) == 1
+
+
+def test_error_state_distinguishes_service_unavailable():
+    err = {"code": "SERVICE_UNAVAILABLE", "message": "判分服务不可用: Connection refused"}
+    r = back_ui.render_back_state("error", 0, error=err)
+    assert r["state"] == "error" and r["spinner"] is False and r["led"] == "red"
+    assert "判分服务未启动，请先运行 scripts\\start_service.bat" in r["text"]
+    assert "转写失败" not in r["text"]
+    html = r["html"]
+    assert "判分服务未启动，请先运行 scripts\\start_service.bat" in html
+    assert "av-spinner" not in html
+    assert _count_box(html) == 1
+
+
+def test_error_state_distinguishes_auth_failed():
+    err = {"code": "AUTH_FAILED", "message": "口令错误"}
+    r = back_ui.render_back_state("error", 0, error=err)
+    assert "evoice 口令失效，请检查本地口令配置" in r["text"]
+    assert "转写失败" not in r["text"]
+    assert "evoice 口令失效，请检查本地口令配置" in r["html"]
+    assert _count_box(r["html"]) == 1
+
+
+@pytest.mark.parametrize(
+    "err",
+    [
+        {"code": "TRANSCRIBE_FAILED", "message": "转写服务返回错误"},
+        {"code": "ERROR", "message": "HTTP 500"},
+        {"code": "WHATEVER", "message": ""},
+        {},
+    ],
+)
+def test_error_state_generic_code_keeps_generic_text(err):
+    r = back_ui.render_back_state("error", 0, error=err)
+    assert "转写失败，请检查口令或服务" in r["text"]
+    assert "转写失败，请检查口令或服务" in r["html"]
+    msg = err.get("message") or ""
+    if msg:
+        assert msg in r["text"]
     assert _count_box(r["html"]) == 1
 
 
@@ -186,8 +242,23 @@ def test_resolve_display_mapping(entry, expect_state):
     assert state == expect_state
     if expect_state in ("result", "degraded"):
         assert res is entry["result"]
+    elif expect_state == "error":
+        assert isinstance(res, dict), "failed 条目必须保留 code/message 供文案区分"
+        assert res.get("code") == (entry.get("code") or "ERROR")
+        assert res.get("message") == (entry.get("message") or "")
     else:
         assert res is None
+
+
+def test_resolve_display_failed_defaults_and_code_passthrough():
+    state, res = back_ui.resolve_display({"status": "failed"})
+    assert state == "error"
+    assert res == {"code": "ERROR", "message": ""}
+    state, res = back_ui.resolve_display(
+        {"status": "failed", "code": "SERVICE_UNAVAILABLE", "message": "refused"}
+    )
+    assert state == "error"
+    assert res == {"code": "SERVICE_UNAVAILABLE", "message": "refused"}
 
 
 def test_no_record_state_is_neutral_static_hint():
