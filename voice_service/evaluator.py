@@ -48,7 +48,9 @@ def call_llm(messages: list[dict], config: dict | None = None) -> str:
         "messages": messages,
         "temperature": 0,
     }
-    resp = requests.post(url, json=payload, headers=headers, timeout=cfg["llm_timeout"])
+    sess = requests.Session()
+    sess.trust_env = False  # 绕过环境代理，直连本机回环地址
+    resp = sess.post(url, json=payload, headers=headers, timeout=cfg["llm_timeout"])
     resp.raise_for_status()
     data = resp.json()
     return data["choices"][0]["message"]["content"]
@@ -107,7 +109,9 @@ def _validate_results(results, n: int) -> list[dict]:
         reason = item.get("reason")
         if not isinstance(reason, str) or not reason.strip():
             reason = "模型未给出理由"
-        cleaned.append({"blank": blank, "verdict": verdict, "reason": reason})
+        cleaned.append(
+            {"blank": blank, "verdict": verdict, "reason": reason}
+        )
     if len(seen) != n:
         missing = sorted(set(range(1, n + 1)) - seen)
         raise ValueError(f"results 缺少空位：{missing}")

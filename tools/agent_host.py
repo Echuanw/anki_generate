@@ -122,6 +122,7 @@ def run(task_text: str, log_path: Path, max_rounds: int, max_minutes: float,
     log_fh = open(log_path, "a", encoding="utf-8")
     t0 = time.time()
     final_content = ""
+    recent_sigs: list[str] = []
 
     try:
         for rnd in range(1, max_rounds + 1):
@@ -169,7 +170,13 @@ def run(task_text: str, log_path: Path, max_rounds: int, max_minutes: float,
                 else:
                     arg_preview = str(args.get("path") or "")[:100]
                 names.append(f"{name}({arg_preview})")
-                result = _tool_result_content(name, args if isinstance(args, dict) else {})
+                sig = name + "|" + json.dumps(args, ensure_ascii=False, sort_keys=True)
+                if len(recent_sigs) >= 2 and recent_sigs[-1] == sig and recent_sigs[-2] == sig:
+                    result = ("[host] 你已连续至少 3 次用完全相同的参数调用该工具，重复执行不会得到不同结果。"
+                              "请换一种做法（修改代码/命令），或直接汇报当前进展与阻塞点。")
+                else:
+                    result = _tool_result_content(name, args if isinstance(args, dict) else {})
+                recent_sigs.append(sig)
                 messages.append(
                     {"role": "tool", "tool_call_id": call.get("id", ""), "content": result}
                 )
