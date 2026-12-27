@@ -27,6 +27,7 @@ import requests
 from voice_service import deterministic, prompts
 from voice_service.answer_extract import extract_card
 from voice_service.config import DEFAULT_CONFIG
+from voice_service.retry import call_with_retry
 
 __all__ = ["call_llm", "evaluate_card"]
 
@@ -50,10 +51,22 @@ def call_llm(messages: list[dict], config: dict | None = None) -> str:
     }
     sess = requests.Session()
     sess.trust_env = False  # 绕过环境代理，直连本机回环地址
-    resp = sess.post(url, json=payload, headers=headers, timeout=cfg["llm_timeout"])
-    resp.raise_for_status()
-    data = resp.json()
-    return data["choices"][0]["message"]["content"]
+
+    def _do_call() -> str:
+        resp = sess.post(url, json=payload, headers=headers, timeout=cfg["llm_timeout"])
+        resp.raise_for_status()
+        data = resp.json()
+        return data["choices"][0]["message"]["content"]
+
+    # 仅对「超时 / 网络不可达」重试；HTTPError（4xx/5xx，来自 raise_for_status）
+    # 不在 retry_exceptions 中，立即上抛不重试。
+    return call_with_retry(
+        _do_call,
+        retry_exceptions=(
+            requests.exceptions.Timeout,
+            requests.exceptions.ConnectionError,
+        ),
+    )
 
 
 # ----------------------------- 解析与校验 ---------------------------------- #

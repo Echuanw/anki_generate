@@ -19,6 +19,8 @@ import json
 
 import requests
 
+from voice_service.retry import call_with_retry
+
 __all__ = [
     "EvoiceError",
     "EvoiceAuthError",
@@ -101,60 +103,71 @@ class EvoiceClient:
         if not self._logged_in:
             self.login()
 
-        try:
-            resp = self._session.post(
-                f"{self.base_url}/api/transcribe",
-                files={"file": (filename, wav_bytes, "audio/wav")},
-                data={"asr_id": asr_id},
-                stream=True,
-                timeout=self.timeout,
-            )
-        except (requests.RequestException, OSError) as exc:
-            raise EvoiceUnavailableError("evoice 服务不可达") from exc
+        def _do_transcribe() -> str:
+            try:
+                resp = self._session.post(
+                    f"{self.base_url}/api/transcribe",
+                    files={"file": (filename, wav_bytes, "audio/wav")},
+                    data={"asr_id": asr_id},
+                    stream=True,
+                    timeout=self.timeout,
+                )
+            except (requests.RequestException, OSError) as exc:
+                raise EvoiceUnavailableError("evoice 服务不可达") from exc
 
-        if resp.status_code in (401, 403):
-            # 鉴权失败：不重新登录（避免触发 evoice 连错 3 次锁 IP）
-            raise EvoiceAuthError("evoice 口令失效，请修改本地配置", code="AUTH_FAILED")
-        if resp.status_code != 200:
-            raise EvoiceError(
-                f"evoice 转写失败: HTTP {resp.status_code}", code="TRANSCRIBE_FAILED"
-            )
+            if resp.status_code in (401, 403):
+                # 鉴权失败：不重新登录（避免触发 evoice 连错 3 次锁 IP）
+                raise EvoiceAuthError("evoice 口令失效，请修改本地配置", code="AUTH_FAILED")
+            if resp.status_code != 200:
+                raise EvoiceError(
+                    f"evoice 转写失败: HTTP {resp.status_code}", code="TRANSCRIBE_FAILED"
+                )
 
-        # SSE 响应体按 UTF-8 解码（Content-Type 未带 charset 时 requests 会猜 latin-1）
-        resp.encoding = "utf-8"
-        parts: list[str] = []
-        try:
-            for line in resp.iter_lines(decode_unicode=True):
-                if not line:
-                    continue
-                line = line.strip()
-                if not line.startswith("data:"):
-                    continue
-                payload = line[len("data:"):].strip()
-                if not payload:
-                    continue
-                try:
-                    evt = json.loads(payload)
-                except json.JSONDecodeError:
-                    continue
-                if not isinstance(evt, dict):
-                    continue
-                if "delta" in evt:
-                    delta = evt.get("delta") or {}
-                    text = delta.get("text", "") if isinstance(delta, dict) else ""
-                    if text:
-                        parts.append(text)
-                elif "error" in evt:
-                    msg = evt.get("error")
-                    raise EvoiceError(
-                        f"evoice 转写失败: {msg}", code="TRANSCRIBE_FAILED"
-                    )
-                elif evt.get("done"):
-                    break
-        finally:
-            resp.close()
+            # SSE 响应体按 UTF-8 解码（Content-Type 未带 charset 时 requests 会猜 latin-1）
+            resp.encoding = "utf-8"
+            parts: list[str] = []
+            try:
+                for line in resp.iter_lines(decode_unicode=True):
+                    if not line:
+                        continue
+                    line = line.strip()
+                    if not line.startswith("data:"):
+                        continue
+                    payload = line[len("data:"):].strip()
+                    if not payload:
+                        continue
+                    try:
+                        evt = json.loads(payload)
+                    except json.JSONDecodeError:
+                        continue
+                    if not isinstance(evt, dict):
+                        continue
+                    if "delta" in evt:
+                        delta = evt.get("delta") or {}
+                        text = delta.get("text", "") if isinstance(delta, dict) else ""
+                        if text:
+                            parts.append(text)
+                    elif "error" in evt:
+                        msg = evt.get("error")
+                        raise EvoiceError(
+                            f"evoice 转写失败: {msg}", code="TRANSCRIBE_FAILED"
+                        )
+                    elif evt.get("done"):
+                        break
+            except (requests.RequestException, OSError) as exc:
+                # SSE 流中途读超时/断连同样视为服务不可达，纳入重试
+                raise EvoiceUnavailableError("evoice 服务不可达") from exc
+            finally:
+                resp.close()
 
-        return "".join(parts).strip()
+            return "".join(parts).strip()
+
+        # 仅对「服务不可达/超时」重试；鉴权/业务错误（EvoiceAuthError、
+        # EvoiceError 基类）不在 retry_exceptions 中，立即上抛不重试。
+        # login 在重试循环外，绝不因重试而重复登录。
+        return call_with_retry(
+            _do_transcribe, retry_exceptions=(EvoiceUnavailableError,)
+        )
 
 
 def create_client(config: dict) -> EvoiceClient:
