@@ -176,7 +176,7 @@ def _result_inner_html(result: dict | None, degraded: bool) -> str:
 def _error_text(error) -> str:
     """按错误来源区分失败文案。
 
-    - error 为 dict：code == "SERVICE_UNAVAILABLE" / "AUTH_FAILED" 用专属文案；
+    - error 为 dict：code == "SERVICE_UNAVAILABLE" / "AUTH_FAILED" / "RECORD_FAILED" 用专属文案；
       其余用通用文案，message 非空时附（message）。
     - error 为普通字符串：通用文案 + 非空时附（字符串）。
     - error 为空：通用文案。
@@ -189,6 +189,9 @@ def _error_text(error) -> str:
             return "判分服务未启动，请先运行 scripts\\start_service.bat"
         if code == "AUTH_FAILED":
             return "evoice 口令失效，请检查本地口令配置"
+        if code == "RECORD_FAILED":
+            base = "录音失败，请检查麦克风设备"
+            return f"{base}（{message}）" if message else base
         if message:
             return f"{generic}（{message}）"
         return generic

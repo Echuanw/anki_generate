@@ -9,7 +9,9 @@
         * 内部 requests.Session 且 trust_env=False（绕过环境代理直连 127.0.0.1）；
         * health() -> dict：GET {base_url}/health；
         * evaluate(front_html, back_html, transcript) -> dict：POST /evaluate，返回 200 JSON；
-        * record_and_evaluate(front_html, back_html, max_seconds=None) -> dict：POST /record_and_evaluate，返回 200 JSON；
+        * record_and_evaluate(front_html, back_html, max_seconds=None, request_id=None) -> dict：
+          POST /record_and_evaluate，返回 200 JSON；request_id 非空时写入请求体；
+        * stop_recording(request_id) -> dict：POST /record_stop，body {"request_id": ...}，返回 200 JSON；
         * 非 200：解析 JSON body 的 code 字段（缺失则按状态码映射 401→AUTH_FAILED、503→SERVICE_UNAVAILABLE、
           502→TRANSCRIBE_FAILED、其它→ERROR），抛 ServiceError(code=..., message=body 的 error 或 HTTP 文本)；
         * 连接失败 / 超时（requests.RequestException）→ ServiceError(code="SERVICE_UNAVAILABLE")；不得抛出裸 requests 异常。
@@ -20,15 +22,19 @@
         failed  → {"status": "failed", "code": str, "message": str}
       方法：get(guid, ord_) -> dict | None；set_pending(guid, ord_)；set_ready(guid, ord_, result)；
            set_failed(guid, ord_, code, message)；is_active(guid, ord_) -> bool（pending/ready 为 True，failed/无 为 False）；clear()。
-    - class TaskManager(client, store=None, on_update=None, on_auth_failed=None, run_async=True, max_seconds=60)：
+    - class TaskManager(client, store=None, on_update=None, on_auth_failed=None, run_async=True, max_seconds=60, id_factory=None)：
         * submit(guid, ord_, front_html, back_html, max_seconds=None) -> bool：
             若 store.is_active(guid, ord_) 为 True → 直接返回 False（缓存命中，不重复请求）；
-            否则 set_pending 并启动判分：run_async=True 时用后台线程，False 时同步执行；返回 True。
-        * 内部执行：client.record_and_evaluate(front_html, back_html, ms)；
+            否则 set_pending 并启动判分：run_async=True 时用后台线程，False 时同步执行；返回 True；
+            每次提交生成一个 request_id（id_factory，默认 uuid4 hex）并随请求传给服务。
+        * 内部执行：client.record_and_evaluate(front_html, back_html, ms, request_id=rid)；
             成功 → store.set_ready；回调 on_update(guid, ord_, "ready", result)；
             ServiceError(code="AUTH_FAILED") → store.set_failed(guid, ord_, "AUTH_FAILED", msg)；
                 调 on_auth_failed(err) 一次（只提示一次、不重试）；on_update(guid, ord_, "failed", 条目)；
             其它 ServiceError / 异常 → store.set_failed(code, message)；on_update(guid, ord_, "failed", 条目)；
+            任务结束后清除该卡的 request_id 登记。
+        * stop(guid, ord_) -> bool：无进行中 request_id → 返回 False；
+            有 → client.stop_recording(request_id)，成功返回 True；调用异常吞掉并返回 False。
         * 失败后再次 submit 同一 (guid, ord_) 应允许重试（因为 failed 不算 active）。
       缓存键必须区分同 guid 不同 ord 的卡片。
 """
@@ -94,6 +100,9 @@ class MockService:
                     body = {}
                 outer.calls.append((self.path, body))
                 mode = outer.mode
+                if self.path == "/record_stop":
+                    self._json(200, {"ok": True, "stopped": True})
+                    return
                 if self.path not in ("/evaluate", "/record_and_evaluate"):
                     self._json(404, {"error": "not found"})
                     return
@@ -150,6 +159,31 @@ def test_record_and_evaluate_success_and_payload(mock_service):
     assert body["front_html"] == FRONT
     assert body["back_html"] == BACK
     assert body["max_seconds"] == 12
+    assert "request_id" not in body, "未传 request_id 时不应带该字段"
+
+
+def test_record_and_evaluate_passes_request_id(mock_service):
+    c = VoiceServiceClient(mock_service.url, timeout=5.0)
+    c.record_and_evaluate(FRONT, BACK, max_seconds=5, request_id="rid-9")
+    path, body = mock_service.calls[-1]
+    assert path == "/record_and_evaluate"
+    assert body["request_id"] == "rid-9"
+
+
+def test_stop_recording_posts_record_stop(mock_service):
+    c = VoiceServiceClient(mock_service.url, timeout=5.0)
+    res = c.stop_recording("rid-9")
+    assert res.get("ok") is True
+    path, body = mock_service.calls[-1]
+    assert path == "/record_stop"
+    assert body == {"request_id": "rid-9"}
+
+
+def test_stop_recording_connection_refused_raises_service_unavailable():
+    c = VoiceServiceClient(f"http://127.0.0.1:{_closed_port()}", timeout=2.0)
+    with pytest.raises(ServiceError) as ei:
+        c.stop_recording("rid-9")
+    assert ei.value.code == "SERVICE_UNAVAILABLE"
 
 
 def test_evaluate_success(mock_service):
@@ -220,14 +254,21 @@ class FakeClient:
         self.exc = exc
         self.delay = delay
         self.calls = []
+        self.request_ids = []
+        self.stop_calls = []
 
-    def record_and_evaluate(self, front_html, back_html, max_seconds=None):
+    def record_and_evaluate(self, front_html, back_html, max_seconds=None, request_id=None):
         self.calls.append((front_html, back_html, max_seconds))
+        self.request_ids.append(request_id)
         if self.delay:
             time.sleep(self.delay)
         if self.exc is not None:
             raise self.exc
         return self.result
+
+    def stop_recording(self, request_id):
+        self.stop_calls.append(request_id)
+        return {"ok": True, "stopped": True}
 
 
 def test_task_manager_sync_success_updates_store_and_callback():
@@ -314,6 +355,51 @@ def test_task_manager_async_thread_completes():
     assert store.get("g5", 0)["status"] == "pending", "异步提交后应立即可见 pending 状态"
     assert done.wait(3.0), "后台线程应在超时前完成判分"
     assert store.get("g5", 0)["status"] == "ready"
+
+
+def test_task_manager_passes_request_id_and_stop_forwards_it():
+    store = controller.TaskStore()
+    done = threading.Event()
+    fake = FakeClient(delay=0.2)
+    tm = controller.TaskManager(
+        fake,
+        store=store,
+        on_update=lambda g, o, st, payload: done.set() if st == "ready" else None,
+        run_async=True,
+        id_factory=lambda: "rid-abc",
+    )
+    assert tm.submit("g9", 0, FRONT, BACK) is True
+    assert tm.stop("g9", 0) is True, "进行中的任务应能发送停止录音请求"
+    assert fake.stop_calls == ["rid-abc"]
+    assert done.wait(3.0)
+    assert fake.request_ids == ["rid-abc"], "提交时的 request_id 应随判分请求发送"
+    assert tm.stop("g9", 0) is False, "任务结束后 request_id 登记应已清除"
+
+
+def test_task_manager_stop_without_active_task_returns_false():
+    fake = FakeClient()
+    tm = controller.TaskManager(fake, run_async=False)
+    assert tm.stop("nope", 0) is False
+    assert fake.stop_calls == []
+
+
+def test_task_manager_stop_after_completion_returns_false():
+    fake = FakeClient()
+    tm = controller.TaskManager(fake, run_async=False)
+    assert tm.submit("g1", 0, FRONT, BACK) is True
+    assert tm.stop("g1", 0) is False
+    assert fake.stop_calls == []
+
+
+def test_task_manager_stop_swallows_client_error():
+    class BoomStopClient(FakeClient):
+        def stop_recording(self, request_id):
+            raise ServiceError("判分服务不可用", code="SERVICE_UNAVAILABLE")
+
+    fake = BoomStopClient(delay=0.1)
+    tm = controller.TaskManager(fake, run_async=True)
+    assert tm.submit("g8", 0, FRONT, BACK) is True
+    assert tm.stop("g8", 0) is False, "停止录音调用失败不应抛出异常"
 
 
 def test_client_module_uses_trust_env_false():

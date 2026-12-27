@@ -17,6 +17,7 @@
         * error：按错误来源区分主文案（error 可传 dict {"code","message"} 或 str 附注），spinner False，led "red"
             - code == "SERVICE_UNAVAILABLE" → 主文案「判分服务未启动，请先运行 scripts\\start_service.bat」
             - code == "AUTH_FAILED"         → 主文案「evoice 口令失效，请检查本地口令配置」
+            - code == "RECORD_FAILED"       → 主文案「录音失败，请检查麦克风设备」，message 非空时附在括号里
             - 其它 code / 未知 / 空           → 主文案「转写失败，请检查口令或服务」，message 非空时附在括号里
             - error 为裸字符串时保持旧行为：通用主文案后附括号注记
         * no_record：text "未录音，本次不判分"，spinner False，led "gray"（中性灰、不转圈）
@@ -49,6 +50,8 @@ controller.py（反面注入逻辑，Anki 内验证为主，测试只验证消�
   - handle_js_message 保持 T9 行为（未知 av:* 仍返回 handled=True），可新增 "av:back_refresh" 返回当前盒子文案。
 """
 from __future__ import annotations
+
+import threading
 
 import pytest
 
@@ -180,6 +183,22 @@ def test_error_state_distinguishes_auth_failed():
     assert _count_box(r["html"]) == 1
 
 
+def test_error_state_distinguishes_record_failed():
+    err = {
+        "code": "RECORD_FAILED",
+        "message": "录音设备打开/读取失败: Stream is stopped [PaErrorCode -9983]",
+    }
+    r = back_ui.render_back_state("error", 0, error=err)
+    assert "录音失败，请检查麦克风设备" in r["text"]
+    assert "转写失败" not in r["text"]
+    assert "Stream is stopped" in r["text"]
+    assert "录音失败，请检查麦克风设备" in r["html"]
+    assert _count_box(r["html"]) == 1
+
+    r2 = back_ui.render_back_state("error", 0, error={"code": "RECORD_FAILED", "message": ""})
+    assert r2["text"] == "录音失败，请检查麦克风设备"
+
+
 @pytest.mark.parametrize(
     "err",
     [
@@ -284,12 +303,17 @@ class _FakeClient:
         self.result = result or RESULT
         self.exc = exc
         self.calls = []
+        self.stop_calls = []
 
-    def record_and_evaluate(self, front_html, back_html, max_seconds=None):
+    def record_and_evaluate(self, front_html, back_html, max_seconds=None, request_id=None):
         self.calls.append((front_html, back_html, max_seconds))
         if self.exc is not None:
             raise self.exc
         return self.result
+
+    def stop_recording(self, request_id):
+        self.stop_calls.append(request_id)
+        return {"ok": True, "stopped": True}
 
 
 class _FakeNote(dict):
@@ -354,8 +378,48 @@ def test_front_toggle_wires_start_when_context_has_card():
     entry = store.get("guid-x", 0)
     assert entry is not None and entry["status"] == "ready", "点击开始录音应触发后台判分任务"
 
-    # 位置：再次 toggle → submitted；不重复发起判分
+    # 位置：再次 toggle → submitted；不重复发起判分，并通知服务停止录音
     controller.handle_js_message((False, None), "av:front_toggle", Ctx())
     assert controller.get_front_state() == "submitted"
+    controller.reset_front_state()
+    controller.set_task_manager(None)
+
+
+def test_front_toggle_stop_notifies_task_manager():
+    """第二次点击「停止」必须通知任务管理器停止服务端录音（手动停止）。"""
+    from anki_addon import controller
+
+    controller.reset_front_state()
+
+    class FakeTM:
+        def __init__(self):
+            self.submits = []
+            self.stops = []
+            self.stop_ev = threading.Event()
+
+        def submit(self, guid, ord_, front_html, back_html, max_seconds=None):
+            self.submits.append((guid, ord_))
+            return True
+
+        def stop(self, guid, ord_):
+            self.stops.append((guid, ord_))
+            self.stop_ev.set()
+            return True
+
+    tm = FakeTM()
+    controller.set_task_manager(tm)
+
+    class Ctx:
+        card = _fake_card()
+
+    handled, res = controller.handle_js_message((False, None), "av:front_toggle", Ctx())
+    assert handled is True and controller.get_front_state() == "recording"
+    assert tm.submits == [("guid-x", 0)]
+
+    handled, res = controller.handle_js_message((False, None), "av:front_toggle", Ctx())
+    assert handled is True and controller.get_front_state() == "submitted"
+    assert tm.stop_ev.wait(3.0), "停止点击应在后台通知任务管理器"
+    assert tm.stops == [("guid-x", 0)]
+    assert len(tm.submits) == 1, "停止点击不应重复发起判分"
     controller.reset_front_state()
     controller.set_task_manager(None)

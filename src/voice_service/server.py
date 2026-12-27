@@ -6,11 +6,13 @@ docs/语音判题/语音判题-架构设计.md 第 6.4、8 节）：
   GET  /health              -> {"status", "evoice", "llm"} 依赖探活
   POST /evaluate            -> 纯文本判分（跳过录音与转写）
   POST /record_and_evaluate -> 录音 → evoice 转写 → 判分
+  POST /record_stop         -> 通知进行中的录音立即停止（按 request_id 匹配）
 
 依赖注入（便于单测）：
   create_app(config=None, *, recorder=None, evoice_client=None, llm_call=None)
     - config 为 None 时调用 config.load_config()；为 dict 时直接使用；
-    - recorder: callable(max_seconds) -> WAV bytes；默认用 recorder.record_wav；
+    - recorder: callable(max_seconds, should_stop=None) -> WAV bytes；
+      should_stop 为无参可调用，返回 True 表示应立即停止录音；默认用 recorder.record_wav；
     - evoice_client: 需有 .transcribe(wav_bytes) -> str；默认 evoice_client.create_client(cfg)；
     - llm_call: 透传给 evaluator.evaluate_card 的 llm_call。
 
@@ -18,6 +20,8 @@ docs/语音判题/语音判题-架构设计.md 第 6.4、8 节）：
 `python -m voice_service.server` 启动时读取本地配置并监听 listen_host:listen_port。
 """
 from __future__ import annotations
+
+import threading
 
 import requests
 from fastapi import FastAPI
@@ -51,6 +55,11 @@ class RecordAndEvaluateRequest(BaseModel):
     front_html: str
     back_html: str
     max_seconds: float | None = None
+    request_id: str | None = None
+
+
+class StopRecordingRequest(BaseModel):
+    request_id: str
 
 
 # ------------------------------- 错误响应 ---------------------------------- #
@@ -99,11 +108,12 @@ def create_app(
 
     # 默认录音器：按配置取设备与静音停止时长
     if recorder is None:
-        def _default_recorder(max_seconds: float) -> bytes:
+        def _default_recorder(max_seconds: float, should_stop=None) -> bytes:
             return record_wav(
                 max_seconds=max_seconds,
                 device=cfg.get("microphone_device"),
                 silence_stop_seconds=cfg.get("silence_stop_seconds", 2.0),
+                should_stop=should_stop,
             )
 
         recorder = _default_recorder
@@ -113,6 +123,11 @@ def create_app(
         evoice_client = evoice_mod.create_client(cfg)
 
     app = FastAPI(title="voice_service", version="1.0")
+
+    # 进行中录音的停止信号表：request_id -> Event；early_stops 记录先于录音到达的停止请求
+    record_lock = threading.Lock()
+    stop_events: dict[str, threading.Event] = {}
+    early_stops: set[str] = set()
 
     # ------------------------------ GET /health ---------------------------- #
     @app.get("/health")
@@ -158,6 +173,28 @@ def create_app(
         except Exception as exc:  # 未预期异常统一 500
             return _error(500, str(exc), "INTERNAL_ERROR")
 
+    # ----------------------------- POST /record_stop ----------------------- #
+    @app.post("/record_stop")
+    def record_stop(req: StopRecordingRequest) -> JSONResponse:
+        """通知进行中的录音立即停止（按 request_id 匹配）。
+
+        - 匹配到正在录音的 request_id → 置位停止事件，返回 {"ok": True, "stopped": True}；
+        - 未匹配（录音已结束或尚未开始）→ 登记为提前停止（下次同 request_id 的
+          /record_and_evaluate 一进入录音即生效），返回 {"ok": True, "stopped": False}；
+        - 幂等：重复调用不报错。
+        """
+        with record_lock:
+            ev = stop_events.get(req.request_id)
+            if ev is not None:
+                ev.set()
+                stopped = True
+            else:
+                if len(early_stops) >= 128:
+                    early_stops.clear()
+                early_stops.add(req.request_id)
+                stopped = False
+        return JSONResponse(status_code=200, content={"ok": True, "stopped": stopped})
+
     # -------------------------- POST /record_and_evaluate ------------------ #
     @app.post("/record_and_evaluate")
     def record_and_evaluate(req: RecordAndEvaluateRequest) -> JSONResponse:
@@ -170,8 +207,26 @@ def create_app(
         max_s = req.max_seconds if req.max_seconds is not None else cfg["max_record_seconds"]
 
         # 1. 录音：RecorderError 或任意录音异常 → 503 RECORD_FAILED
+        # 带 request_id 时登记停止事件，供 POST /record_stop 手动停止录音。
+        stop_event = None
+        if req.request_id:
+            stop_event = threading.Event()
+            with record_lock:
+                stop_events[req.request_id] = stop_event
+                if req.request_id in early_stops:
+                    early_stops.discard(req.request_id)
+                    stop_event.set()
+
+        def _should_stop() -> bool:
+            return bool(stop_event is not None and stop_event.is_set())
+
         try:
-            wav = recorder(max_s)
+            try:
+                wav = recorder(max_s, should_stop=_should_stop)
+            finally:
+                if req.request_id:
+                    with record_lock:
+                        stop_events.pop(req.request_id, None)
         except Exception as exc:
             return _error(503, str(exc) or "录音失败", "RECORD_FAILED")
 

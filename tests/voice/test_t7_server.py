@@ -4,7 +4,9 @@
 契约：
   - create_app(config: dict | None = None, *, recorder=None, evoice_client=None, llm_call=None) -> FastAPI
       * config 为 None 时用 config.load_config()；为 dict 时直接使用（含默认合并由调用方保证，至少包含 DEFAULT_CONFIG 字段）。
-      * recorder: callable(max_seconds: float) -> bytes（WAV 字节）；None 时默认用 recorder.record_wav（取 config 的 max_record_seconds / microphone_device / silence_stop_seconds）。
+      * recorder: callable(max_seconds: float, should_stop=None) -> bytes（WAV 字节）；
+          should_stop 为无参可调用，返回 True 表示应立即停止录音；None 时默认用 recorder.record_wav
+          （取 config 的 max_record_seconds / microphone_device / silence_stop_seconds）。
       * evoice_client: 需提供 .transcribe(wav_bytes, asr_id="") -> str；None 时默认用 evoice_client.create_client(config)。
       * llm_call: 透传给 evaluator.evaluate_card 的 llm_call；None 时走默认 call_llm。
   - 路由：
@@ -14,13 +16,19 @@
       POST /evaluate  body {"front_html": str, "back_html": str, "transcript": str}
            -> 200 返回 evaluator.evaluate_card 的完整 6.4 JSON；
            -> AnswerExtractError（空位/答案数量不一致）返回 400 {"error": str, "code": "ANSWER_COUNT_MISMATCH"}。
-      POST /record_and_evaluate body {"front_html": str, "back_html": str, "max_seconds": float | None}
-           步骤：录音(recorder(max_seconds 或 config["max_record_seconds"])) → 转写(evoice_client.transcribe(wav)) → 判分(evaluate_card)；
+      POST /record_and_evaluate body {"front_html": str, "back_html": str, "max_seconds": float | None, "request_id": str | None}
+           步骤：录音(recorder(max_seconds 或 config["max_record_seconds"], should_stop=可调用)) → 转写(evoice_client.transcribe(wav)) → 判分(evaluate_card)；
+           request_id 非空时登记停止事件：POST /record_stop 置位后 recorder 的 should_stop() 返回 True（手动停止录音）。
            -> 200 返回完整 6.4 JSON（transcript 为识别文本）；
            -> evoice 鉴权失败（EvoiceAuthError）返回 401 {"error": 非空, "code": "AUTH_FAILED"}，且不得继续调用判分；
            -> evoice 不可达（EvoiceUnavailableError）返回 503 {"error": 非空, "code": "SERVICE_UNAVAILABLE"}；
            -> evoice 其它失败（EvoiceError）返回 502 {"error": 非空, "code": "TRANSCRIBE_FAILED"}；
            -> 录音失败（RecorderError 或任意录音异常）返回 503 {"error": 非空, "code": "RECORD_FAILED"}。
+      POST /record_stop body {"request_id": str}
+           -> 200 {"ok": True, "stopped": True|False}：
+              匹配正在录音的 request_id → 置位停止事件（stopped=True）；
+              未匹配（尚未开始/已结束）→ 登记提前停止（stopped=False），同 id 的 /record_and_evaluate 一进入录音即生效；
+              幂等，重复调用不报错；录音结束时清理登记。
   - main()：读取本地配置（load_config()），启动 uvicorn，监听 config["listen_host"]:config["listen_port"]（仅本机回环）。
   - 模块导入时不得加载配置（不能因缺 config.json 而导入失败）；直接 `python -m voice_service.server` 启动。
 """
@@ -28,6 +36,8 @@ from __future__ import annotations
 
 import json
 import socket
+import threading
+import time
 
 import pytest
 from fastapi.testclient import TestClient
@@ -178,7 +188,7 @@ def test_record_and_evaluate_full_pipeline():
     rec_calls = []
     ev = FakeEvoice(text="整体规划还有整体控制")
 
-    def fake_recorder(max_seconds):
+    def fake_recorder(max_seconds, should_stop=None):
         rec_calls.append(max_seconds)
         return WAV
 
@@ -200,7 +210,7 @@ def test_record_and_evaluate_full_pipeline():
 def test_record_and_evaluate_default_max_seconds_from_config():
     rec_calls = []
     client, _ = _make_client(
-        recorder=lambda ms: (rec_calls.append(ms), WAV)[1],
+        recorder=lambda ms, should_stop=None: (rec_calls.append(ms), WAV)[1],
         evoice_client=FakeEvoice(),
     )
     resp = client.post(
@@ -212,7 +222,7 @@ def test_record_and_evaluate_default_max_seconds_from_config():
 
 def test_record_and_evaluate_auth_failed_returns_401_and_skips_llm():
     ev = FakeEvoice(exc=EvoiceAuthError("口令失效", code="AUTH_FAILED"))
-    client, llm_calls = _make_client(recorder=lambda ms: WAV, evoice_client=ev)
+    client, llm_calls = _make_client(recorder=lambda ms, should_stop=None: WAV, evoice_client=ev)
     resp = client.post(
         "/record_and_evaluate", json={"front_html": FRONT_2, "back_html": BACK_2}
     )
@@ -225,7 +235,7 @@ def test_record_and_evaluate_auth_failed_returns_401_and_skips_llm():
 
 def test_record_and_evaluate_evoice_unavailable_returns_503():
     ev = FakeEvoice(exc=EvoiceUnavailableError("不可达", code="SERVICE_UNAVAILABLE"))
-    client, _ = _make_client(recorder=lambda ms: WAV, evoice_client=ev)
+    client, _ = _make_client(recorder=lambda ms, should_stop=None: WAV, evoice_client=ev)
     resp = client.post(
         "/record_and_evaluate", json={"front_html": FRONT_2, "back_html": BACK_2}
     )
@@ -235,7 +245,7 @@ def test_record_and_evaluate_evoice_unavailable_returns_503():
 
 def test_record_and_evaluate_transcribe_failed_returns_502():
     ev = FakeEvoice(exc=EvoiceError("sse error", code="TRANSCRIBE_FAILED"))
-    client, _ = _make_client(recorder=lambda ms: WAV, evoice_client=ev)
+    client, _ = _make_client(recorder=lambda ms, should_stop=None: WAV, evoice_client=ev)
     resp = client.post(
         "/record_and_evaluate", json={"front_html": FRONT_2, "back_html": BACK_2}
     )
@@ -244,7 +254,7 @@ def test_record_and_evaluate_transcribe_failed_returns_502():
 
 
 def test_record_and_evaluate_recorder_failure_returns_503_record_failed():
-    def bad_recorder(max_seconds):
+    def bad_recorder(max_seconds, should_stop=None):
         raise RecorderError("录音设备打不开")
 
     client, _ = _make_client(recorder=bad_recorder)
@@ -255,6 +265,99 @@ def test_record_and_evaluate_recorder_failure_returns_503_record_failed():
     body = resp.json()
     assert body["code"] == "RECORD_FAILED"
     assert body["error"]
+
+
+# ------------------------------ /record_stop ----------------------------- #
+def _make_stop_app(recorder):
+    def fake_llm(messages):
+        return _llm_json(("correct", "correct"))
+
+    return server.create_app(
+        _dead_cfg(), recorder=recorder, evoice_client=FakeEvoice(), llm_call=fake_llm
+    )
+
+
+def test_record_stop_unknown_id_is_idempotent():
+    client = TestClient(_make_stop_app(lambda ms, should_stop=None: WAV))
+    r1 = client.post("/record_stop", json={"request_id": "nobody"})
+    assert r1.status_code == 200
+    assert r1.json() == {"ok": True, "stopped": False}
+    r2 = client.post("/record_stop", json={"request_id": "nobody"})
+    assert r2.status_code == 200 and r2.json()["stopped"] is False
+
+
+def test_record_stop_before_recording_takes_effect_immediately():
+    seen = {}
+
+    def rec(ms, should_stop=None):
+        seen["stopped_at_start"] = bool(should_stop and should_stop())
+        return WAV
+
+    client = TestClient(_make_stop_app(rec))
+    early = client.post("/record_stop", json={"request_id": "rid-early"})
+    assert early.status_code == 200 and early.json()["stopped"] is False
+    resp = client.post(
+        "/record_and_evaluate",
+        json={"front_html": FRONT_2, "back_html": BACK_2, "request_id": "rid-early"},
+    )
+    assert resp.status_code == 200
+    assert seen["stopped_at_start"] is True, "先到的停止请求应对随后的同 id 录音立即生效"
+
+
+def test_record_stop_interrupts_active_recording():
+    started = threading.Event()
+    finished = threading.Event()
+    seen = {}
+
+    def rec(ms, should_stop=None):
+        started.set()
+        deadline = time.time() + 5.0
+        while time.time() < deadline and not (should_stop and should_stop()):
+            time.sleep(0.01)
+        finished.set()
+        seen["stopped"] = bool(should_stop and should_stop())
+        return WAV
+
+    app = _make_stop_app(rec)
+    c_rec = TestClient(app)
+    c_stop = TestClient(app)
+    out = {}
+
+    def do_record():
+        resp = c_rec.post(
+            "/record_and_evaluate",
+            json={"front_html": FRONT_2, "back_html": BACK_2, "request_id": "rid-live"},
+        )
+        out["status"] = resp.status_code
+        out["body"] = resp.json()
+
+    t = threading.Thread(target=do_record)
+    t.start()
+    assert started.wait(3.0), "录音应已开始"
+    rs = c_stop.post("/record_stop", json={"request_id": "rid-live"})
+    assert rs.status_code == 200 and rs.json()["stopped"] is True
+    assert finished.wait(3.0), "停止事件应让录音立即返回"
+    t.join(5.0)
+    assert out["status"] == 200
+    assert seen["stopped"] is True
+    # 录音结束后登记已清理：再次 stop 视为未命中
+    again = c_stop.post("/record_stop", json={"request_id": "rid-live"})
+    assert again.status_code == 200 and again.json()["stopped"] is False
+
+
+def test_record_without_request_id_should_stop_always_false():
+    seen = {}
+
+    def rec(ms, should_stop=None):
+        seen["v"] = should_stop() if callable(should_stop) else None
+        return WAV
+
+    client = TestClient(_make_stop_app(rec))
+    resp = client.post(
+        "/record_and_evaluate", json={"front_html": FRONT_2, "back_html": BACK_2}
+    )
+    assert resp.status_code == 200
+    assert seen["v"] is False
 
 
 def test_module_import_does_not_require_config_file():

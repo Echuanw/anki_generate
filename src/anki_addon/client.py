@@ -5,7 +5,8 @@
   - VoiceServiceClient：调用 127.0.0.1:18765 判分服务
       GET  /health
       POST /evaluate            （front_html, back_html, transcript）
-      POST /record_and_evaluate （front_html, back_html, max_seconds）
+      POST /record_and_evaluate （front_html, back_html, max_seconds, request_id）
+      POST /record_stop         （request_id）通知服务立即停止进行中的录音
 
 约定（docs/语音判题/语音判题-架构设计.md 第 8 节）：
   - 非 200 响应尽量解析 JSON body 的 "code" / "error"；
@@ -125,10 +126,23 @@ class VoiceServiceClient:
         )
 
     def record_and_evaluate(
-        self, front_html: str, back_html: str, max_seconds: float | None = None
+        self,
+        front_html: str,
+        back_html: str,
+        max_seconds: float | None = None,
+        request_id: str | None = None,
     ) -> dict:
-        """POST /record_and_evaluate：录音 + 转写 + 判分一次完成。"""
+        """POST /record_and_evaluate：录音 + 转写 + 判分一次完成。
+
+        request_id 非空时随请求发送，供 stop_recording 在录音中途停止录音。
+        """
         payload: dict = {"front_html": front_html, "back_html": back_html}
         if max_seconds is not None:
             payload["max_seconds"] = max_seconds
+        if request_id:
+            payload["request_id"] = request_id
         return self._request("POST", "/record_and_evaluate", payload)
+
+    def stop_recording(self, request_id: str) -> dict:
+        """POST /record_stop：通知服务立即停止 request_id 对应的进行中录音。"""
+        return self._request("POST", "/record_stop", {"request_id": request_id})

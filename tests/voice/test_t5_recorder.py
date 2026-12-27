@@ -8,8 +8,11 @@
                stream_factory=None, should_stop=None, on_tick=None) -> bytes
       返回 16bit PCM WAV 字节（soundfile 写入，samplerate/channels 与入参一致）。
       * stream_factory(samplerate=..., channels=..., device=...) -> 流对象；
-        流对象需提供 .read(frames) 返回 (data, overflowed)，data 为 float32 ndarray（形状 (frames, channels)）；
+        流对象需提供 .start()、.read(frames) 返回 (data, overflowed)，data 为 float32 ndarray（形状 (frames, channels)）；
         以及 .close()。stream_factory 为 None 时用 sounddevice.InputStream(samplerate=, channels=, dtype="float32", device=device)。
+      * 无论正常结束还是异常，都要关闭流（close()）。
+      * 读流前必须先调用 stream.start()：sounddevice 的 InputStream 创建后处于 stopped 状态，
+        不 start 直接 read 会抛 PortAudioError「Stream is stopped [PaErrorCode -9983]」。
       * 循环：每次读 block_seconds 对应帧数；累计音频；计算该块 RMS（sqrt(mean(x^2))）：
            RMS < silence_threshold 记静音，否则清空静音计时；
            on_tick(elapsed_seconds) 若提供则在每块后调用（elapsed 为已录秒数，单调递增）；
@@ -46,15 +49,21 @@ def _silence(frames: int = FRAMES) -> np.ndarray:
 
 
 class FakeStream:
-    """模拟 sounddevice.InputStream：按块返回数据。"""
+    """模拟 sounddevice.InputStream：按块返回数据；未 start 就 read 按真实行为报错。"""
 
     def __init__(self, blocks, **kwargs):
         self.blocks = list(blocks)
         self.kwargs = kwargs
+        self.started = False
         self.closed = False
         self.reads = 0
 
+    def start(self):
+        self.started = True
+
     def read(self, frames):
+        if not self.started:
+            raise RuntimeError("Stream is stopped [PaErrorCode -9983]")
         self.reads += 1
         if self.blocks:
             blk = self.blocks.pop(0)
@@ -95,6 +104,7 @@ def test_wav_format_16k_mono_pcm16():
         block_seconds=BLOCK,
     )
     assert isinstance(wav, (bytes, bytearray)) and wav[:4] == b"RIFF"
+    assert holder[0].started is True, "读流前必须先调用 stream.start()"
     data, sr, info = _read_wav(wav)
     assert sr == 16000
     assert info.channels == 1
@@ -184,6 +194,46 @@ def test_stream_factory_error_wrapped_as_recorder_error():
 def test_invalid_device_index_real_factory_raises_recorder_error():
     with pytest.raises(RecorderError):
         record_wav(device=-999, max_seconds=0.2, silence_stop_seconds=5.0)
+
+
+def test_stream_read_error_wrapped_and_stream_closed():
+    """回归：read 抛「Stream is stopped」类错误时必须包装为 RecorderError 并关闭流。"""
+
+    class BadStream(FakeStream):
+        def read(self, frames):
+            raise RuntimeError("Stream is stopped [PaErrorCode -9983]")
+
+    holder = []
+
+    def factory(samplerate, channels, device):
+        s = BadStream([])
+        holder.append(s)
+        return s
+
+    with pytest.raises(RecorderError) as ei:
+        record_wav(stream_factory=factory, max_seconds=1.0)
+    msg = str(ei.value)
+    assert "录音设备" in msg and "Stream is stopped" in msg
+    assert holder[0].started is True
+    assert holder[0].closed is True
+
+
+def test_stream_start_error_wrapped_and_stream_closed():
+    class BadStartStream(FakeStream):
+        def start(self):
+            raise RuntimeError("Error starting stream")
+
+    holder = []
+
+    def factory(samplerate, channels, device):
+        s = BadStartStream([])
+        holder.append(s)
+        return s
+
+    with pytest.raises(RecorderError) as ei:
+        record_wav(stream_factory=factory, max_seconds=1.0)
+    assert "录音设备" in str(ei.value)
+    assert holder[0].closed is True
 
 
 def test_invalid_parameters_raise_value_error():

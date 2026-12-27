@@ -44,8 +44,10 @@ def record_wav(
         silence_threshold：块 RMS 低于该值视为静音。
         block_seconds：每块读取时长（秒）。
         stream_factory：可选，签名 (samplerate=, channels=, device=) -> 流对象；
-            流对象需提供 .read(frames) -> (data, overflowed) 与 .close()。
+            流对象需提供 .start()、.read(frames) -> (data, overflowed) 与 .close()。
             为 None 时用 sounddevice.InputStream(dtype="float32")。
+            （注意：sounddevice 的 InputStream.read() 不会自动启动流，未 start() 时
+            PortAudio 会报 "Stream is stopped [PaErrorCode -9983]"，故读完前必须先 start()。）
         should_stop：可选，每块后调用，返回 True 则手动停止。
         on_tick：可选，每块后调用 on_tick(elapsed_seconds)，elapsed 单调递增。
 
@@ -78,6 +80,8 @@ def record_wav(
     chunks: List[np.ndarray] = []
     try:
         stream = stream_factory(samplerate=samplerate, channels=channels, device=device)
+        # sounddevice 的 InputStream 创建后处于 stopped 状态，必须先 start() 才能 read()
+        stream.start()
         silence_accum = 0.0
         elapsed = 0.0
         while True:

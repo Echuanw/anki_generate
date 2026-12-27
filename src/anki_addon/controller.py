@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import logging
 import threading
+import uuid
 from pathlib import Path
 
 from . import back_ui
@@ -168,13 +169,18 @@ def handle_js_message(handled, message, context):
         if action == "front_toggle":
             event = "start" if _front_state in ("idle", "submitted") else "stop"
             _front_state = front_ui.transition(_front_state, event)
+            card = getattr(context, "card", None) if context is not None else None
             if _front_state == "recording":
-                card = getattr(context, "card", None) if context is not None else None
                 if card is not None:
                     try:
                         start_card_evaluation(card)  # 返回 False（缓存命中）不算错误
                     except Exception:  # noqa: BLE001  判分发起失败不影响 UI
                         log.debug("front_toggle：发起后台判分失败（已忽略）")
+            elif event == "stop" and card is not None:
+                try:
+                    _request_stop(card)  # 再次点击＝手动停止录音，通知服务立即收尾
+                except Exception:  # noqa: BLE001  通知失败不影响 UI
+                    log.debug("front_toggle：通知停止录音失败（已忽略）")
             return (True, {"ok": True, "state": _front_state})
         return (True, {"ok": False, "error": f"unknown action: {message}"})
     return handled
@@ -298,6 +304,7 @@ class TaskManager:
         on_auth_failed=None,
         run_async: bool = True,
         max_seconds: float = 60,
+        id_factory=None,
     ):
         self.client = client
         self.store = store if store is not None else TaskStore()
@@ -305,6 +312,10 @@ class TaskManager:
         self.on_auth_failed = on_auth_failed
         self.run_async = run_async
         self.max_seconds = max_seconds
+        # 每次提交生成一个 request_id，供服务端把「停止录音」请求对应到具体录音
+        self.id_factory = id_factory or (lambda: uuid.uuid4().hex)
+        self._request_ids: dict = {}
+        self._ids_lock = threading.Lock()
 
     def submit(self, guid, ord_, front_html: str, back_html: str, max_seconds=None) -> bool:
         """提交一次判分任务。
@@ -314,21 +325,47 @@ class TaskManager:
         if self.store.is_active(guid, ord_):
             return False
         self.store.set_pending(guid, ord_)
+        request_id = self.id_factory()
+        with self._ids_lock:
+            self._request_ids[TaskStore._key(guid, ord_)] = request_id
         if self.run_async:
             threading.Thread(
                 target=self._run,
-                args=(guid, ord_, front_html, back_html, max_seconds),
+                args=(guid, ord_, front_html, back_html, max_seconds, request_id),
                 daemon=True,
             ).start()
         else:
-            self._run(guid, ord_, front_html, back_html, max_seconds)
+            self._run(guid, ord_, front_html, back_html, max_seconds, request_id)
         return True
 
-    def _run(self, guid, ord_, front_html: str, back_html: str, max_seconds=None) -> None:
+    def stop(self, guid, ord_) -> bool:
+        """通知服务立即停止该卡进行中的录音。
+
+        - 无进行中任务 → 返回 False；
+        - 有 → 调用 client.stop_recording(request_id)，成功返回 True；
+          调用异常吞掉并返回 False（停止失败不影响后续判分流程）。
+        """
+        key = TaskStore._key(guid, ord_)
+        with self._ids_lock:
+            request_id = self._request_ids.get(key)
+        if not request_id:
+            return False
+        try:
+            self.client.stop_recording(request_id)
+            return True
+        except Exception as exc:  # noqa: BLE001  停止录音失败不应抛出
+            log.debug("停止录音请求失败（guid=%s, ord=%s）：%s", guid, ord_, exc)
+            return False
+
+    def _run(
+        self, guid, ord_, front_html: str, back_html: str, max_seconds=None, request_id=None
+    ) -> None:
         """执行体：调用服务判分并更新缓存与回调；任何异常不外泄。"""
         ms = max_seconds if max_seconds is not None else self.max_seconds
         try:
-            result = self.client.record_and_evaluate(front_html, back_html, ms)
+            result = self.client.record_and_evaluate(
+                front_html, back_html, ms, request_id=request_id
+            )
             self.store.set_ready(guid, ord_, result)
             if self.on_update is not None:
                 self.on_update(guid, ord_, "ready", result)
@@ -343,6 +380,11 @@ class TaskManager:
             self.store.set_failed(guid, ord_, "ERROR", str(exc))
             if self.on_update is not None:
                 self.on_update(guid, ord_, "failed", self.store.get(guid, ord_))
+        finally:
+            key = TaskStore._key(guid, ord_)
+            with self._ids_lock:
+                if self._request_ids.get(key) == request_id:
+                    self._request_ids.pop(key, None)
 
 
 # ---------------------------------------------------------------------------
@@ -395,6 +437,27 @@ def start_card_evaluation(card, task_manager=None) -> bool:
         ctx["back_html"],
         max_seconds=load_addon_config()["max_record_seconds"],
     )
+
+
+def _request_stop(card) -> None:
+    """在后台线程通知服务立即停止该卡进行中的录音（避免阻塞 UI 主线程）。
+
+    无进行中任务 / 非 Anki 环境 / 网络失败均静默忽略（不影响判分与 UI）。
+    """
+    try:
+        ctx = extract_card_context(card)
+        tm = get_task_manager()
+    except Exception:  # noqa: BLE001
+        log.debug("_request_stop：读取卡片上下文/任务管理器失败（已忽略）")
+        return
+
+    def _send() -> None:
+        try:
+            tm.stop(ctx["guid"], ctx["ord"])
+        except Exception:  # noqa: BLE001
+            log.debug("_request_stop：发送停止录音请求失败（已忽略）")
+
+    threading.Thread(target=_send, daemon=True).start()
 
 
 def _run_on_main(fn) -> bool:

@@ -111,7 +111,7 @@ def main() -> int:
 
     # ---- 9. HTTP /record_and_evaluate 真实 evoice 转写 + 真实 LLM（注入静音 WAV 作为录音源） ----
     silent = silent_wav()
-    client2 = TestClient(server.create_app(cfg, recorder=lambda ms: silent))
+    client2 = TestClient(server.create_app(cfg, recorder=lambda ms, should_stop=None: silent))
     resp = client2.post("/record_and_evaluate", json={"front_html": FRONT, "back_html": BACK})
     body = resp.json() if resp.status_code == 200 else {}
     check("服务 /record_and_evaluate 真实 evoice+LLM 链路", resp.status_code == 200
@@ -120,7 +120,7 @@ def main() -> int:
 
     # ---- 10. evoice 401 → AUTH_FAILED（真实 evoice，仅 1 次失败随后正确登录复位） ----
     wrong = dict(cfg, evoice_password="definitely-wrong-password-t13")
-    client3 = TestClient(server.create_app(wrong, recorder=lambda ms: silent))
+    client3 = TestClient(server.create_app(wrong, recorder=lambda ms, should_stop=None: silent))
     resp = client3.post("/record_and_evaluate", json={"front_html": FRONT, "back_html": BACK})
     body = resp.json() if resp.headers.get("content-type", "").startswith("application/json") else {}
     check("evoice 鉴权失败 → 401 AUTH_FAILED", resp.status_code == 401 and body.get("code") == "AUTH_FAILED",
