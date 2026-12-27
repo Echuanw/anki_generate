@@ -1,0 +1,58 @@
+<svg viewBox="0 0 680 560" width="100%" role="img" xmlns="http://www.w3.org/2000/svg">
+<title>语音判题系统网络流转图</title>
+<desc>Anki 插件经 18765 判分服务调用 evoice 与本地 LLM，两条链路均含 2 次超时/不可达重试，守护面板定时探测三服务</desc>
+<defs>
+<marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+<path d="M2 1L8 5L2 9" fill="none" stroke="context-stroke" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+</marker>
+</defs>
+<g font-family="sans-serif">
+<rect x="230" y="45" width="220" height="56" rx="8" fill="#0C447C" stroke="#85B7EB" stroke-width="0.5"/>
+<text x="340" y="66" text-anchor="middle" dominant-baseline="central" font-size="14" font-weight="500" fill="#E6F1FB">Anki 插件 · anki_voice</text>
+<text x="340" y="86" text-anchor="middle" dominant-baseline="central" font-size="12" fill="#B5D4F4">WebView / VoiceServiceClient</text>
+
+<path d="M340 101 L340 171" fill="none" stroke="#85B7EB" stroke-width="1.5" marker-end="url(#arrow)"/>
+<text x="352" y="124" font-size="12" fill="#D3D1C7">HTTP · 127.0.0.1:18765</text>
+<text x="352" y="142" font-size="12" fill="#D3D1C7">timeout <tspan fill="#FAC775" font-weight="500">420s</tspan> · 无重试</text>
+
+<rect x="230" y="175" width="220" height="56" rx="8" fill="#0C447C" stroke="#85B7EB" stroke-width="0.5"/>
+<text x="340" y="196" text-anchor="middle" dominant-baseline="central" font-size="14" font-weight="500" fill="#E6F1FB">voice_service · 18765</text>
+<text x="340" y="216" text-anchor="middle" dominant-baseline="central" font-size="12" fill="#B5D4F4">FastAPI 判分服务（枢纽）</text>
+
+<path d="M290 231 L162 311" fill="none" stroke="#85B7EB" stroke-width="1.5" marker-end="url(#arrow)"/>
+<text x="45" y="248" font-size="12" fill="#D3D1C7">POST /api/login, /transcribe</text>
+<text x="45" y="265" font-size="12" fill="#D3D1C7">timeout <tspan fill="#FAC775" font-weight="500">120s</tspan> · <tspan fill="#9FE1CB" font-weight="500">2 次重试</tspan></text>
+<text x="45" y="282" font-size="12" fill="#9FE1CB">5s→10s ±20% · 超时/不可达</text>
+<text x="45" y="299" font-size="12" fill="#B4B2A9">401 不重登（防锁 IP）</text>
+
+<path d="M390 231 L518 311" fill="none" stroke="#85B7EB" stroke-width="1.5" marker-end="url(#arrow)"/>
+<text x="450" y="248" font-size="12" fill="#D3D1C7">POST /chat/completions</text>
+<text x="450" y="265" font-size="12" fill="#D3D1C7">timeout <tspan fill="#FAC775" font-weight="500">120s</tspan> · <tspan fill="#9FE1CB" font-weight="500">2 次重试</tspan></text>
+<text x="450" y="282" font-size="12" fill="#9FE1CB">5s→10s ±20% · 超时/连接失败</text>
+<text x="450" y="299" font-size="12" fill="#B4B2A9">5xx 不重试 · 耗尽降级</text>
+
+<rect x="55" y="315" width="200" height="56" rx="8" fill="#0C447C" stroke="#85B7EB" stroke-width="0.5"/>
+<text x="155" y="336" text-anchor="middle" dominant-baseline="central" font-size="14" font-weight="500" fill="#E6F1FB">evoice · 18000</text>
+<text x="155" y="356" text-anchor="middle" dominant-baseline="central" font-size="12" fill="#B5D4F4">口令鉴权 + SSE 转写</text>
+
+<rect x="425" y="315" width="200" height="56" rx="8" fill="#0C447C" stroke="#85B7EB" stroke-width="0.5"/>
+<text x="525" y="336" text-anchor="middle" dominant-baseline="central" font-size="14" font-weight="500" fill="#E6F1FB">本地 LLM · 8080/v1</text>
+<text x="525" y="356" text-anchor="middle" dominant-baseline="central" font-size="12" fill="#B5D4F4">qwen4-35b 语义判分</text>
+
+<path d="M155 453 L155 375" fill="none" stroke="#EF9F27" stroke-width="1.3" stroke-dasharray="4 3" marker-end="url(#arrow)"/>
+<text x="164" y="416" font-size="12" fill="#FAC775">探活 <tspan font-weight="500">3s</tspan> GET /</text>
+
+<path d="M340 453 L340 235" fill="none" stroke="#EF9F27" stroke-width="1.3" stroke-dasharray="4 3" marker-end="url(#arrow)"/>
+<text x="350" y="398" font-size="12" fill="#FAC775">探活 /health <tspan font-weight="500">20s</tspan></text>
+<text x="350" y="414" font-size="12" fill="#B4B2A9">串联探测 evoice + LLM</text>
+
+<path d="M525 453 L525 375" fill="none" stroke="#EF9F27" stroke-width="1.3" stroke-dasharray="4 3" marker-end="url(#arrow)"/>
+<text x="515" y="432" text-anchor="end" font-size="12" fill="#FAC775">探活 <tspan font-weight="500">5s</tspan> /v1/models</text>
+
+<rect x="40" y="455" width="600" height="56" rx="8" fill="#633806" stroke="#EF9F27" stroke-width="0.5"/>
+<text x="340" y="476" text-anchor="middle" dominant-baseline="central" font-size="14" font-weight="500" fill="#FAEEDA">service_supervisor · 三服务守护面板</text>
+<text x="340" y="496" text-anchor="middle" dominant-baseline="central" font-size="12" fill="#FAC775">周期 60s 探测 · 失联杀进程树重启 · 启动超时 120s / 重试间隔 3s（无限次）</text>
+
+<text x="40" y="540" font-size="12" fill="#B4B2A9">实线：业务 HTTP（trust_env=False）　虚线：守护探测　青字：仅超时/不可达重试，指数退避 5s→10s ±20%</text>
+</g>
+</svg>
