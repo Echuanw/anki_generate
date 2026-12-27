@@ -1,0 +1,668 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>语音判题 · 注入 UI 预览（按文档原型样式）</title>
+<style>
+/* ============================================================
+   预览页外壳
+   ============================================================ */
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: #F3F1EC;
+  color: #2C2C2A;
+  font-family: system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+.page { max-width: 1120px; margin: 0 auto; padding: 28px 20px 72px; }
+.page-title { margin: 0 0 8px; font-size: 20px; font-weight: 600; }
+.page-desc { margin: 0; font-size: 13px; line-height: 1.7; color: #5F5E5A; }
+.page-desc code {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 12px; background: #E8E5DC; padding: 1px 5px; border-radius: 4px;
+}
+.legend {
+  display: flex; flex-wrap: wrap; gap: 8px 16px;
+  margin: 14px 0 0; padding: 10px 14px;
+  background: #FFFFFF; border: 1px solid #D8D4C8; border-radius: 8px;
+  font-size: 12px; color: #5F5E5A;
+}
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.legend i { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+
+section { margin-top: 32px; }
+.sec-head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 12px; }
+.sec-head h2 { margin: 0; font-size: 15px; font-weight: 600; }
+.sec-head .sub { font-size: 12px; color: #888780; }
+
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(430px, 1fr)); gap: 16px; align-items: start; }
+@media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
+
+.demo {
+  background: #FBFAF7;
+  border: 1px solid #E2DED2;
+  border-radius: 12px;
+  padding: 12px 14px 14px;
+}
+.demo-cap {
+  display: flex; align-items: center; gap: 8px;
+  margin: 0 0 10px; font-size: 12px; color: #5F5E5A;
+}
+.demo-cap .st {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 11px; color: #6B675C;
+  background: #EEEAE0; border-radius: 4px; padding: 1px 6px;
+}
+.demo-cap .note { margin-left: auto; color: #888780; }
+
+/* ============================================================
+   卡片模板样式（照抄 templates/style.css，用于真实底图）
+   ============================================================ */
+.card {
+  font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif;
+  font-size: 19px;
+  line-height: 1.7;
+  color: #3A3226;
+  background: #FFF9E6;
+}
+.ag-card {
+  background: #FFF9E6;
+  border: 1px solid #E0C163;
+  border-radius: 12px;
+  padding: 18px 20px;
+  margin: 0 auto;
+  max-width: 760px;
+}
+.ag-head {
+  display: flex; justify-content: space-between; align-items: center;
+  gap: 12px; margin-bottom: 14px; padding-bottom: 10px;
+  border-bottom: 1px dashed #E0C163;
+}
+.ag-title {
+  font-size: 15px; font-weight: bold; color: #7A5B12;
+  background: #FFF0C2; border: 1px solid #E8CE7C;
+  border-radius: 999px; padding: 3px 12px;
+}
+.ag-front p, .ag-back p { margin: 0.6em 0; }
+.blank {
+  display: inline-block; width: 6em; height: 1em;
+  border-bottom: 2px solid #B4540A; vertical-align: -0.15em; margin: 0 0.2em;
+}
+.ans {
+  color: #B4540A; font-weight: bold; background: #FFEFC2;
+  border-radius: 3px; padding: 0 3px;
+}
+.nightMode .card, .nightMode .ag-card { background: #2A2418; color: #F3E6C4; border-color: #6B5830; }
+.nightMode .ag-head { border-bottom-color: #6B5830; }
+.nightMode .ag-title { background: #3B3018; color: #F0D890; border-color: #6B5830; }
+.nightMode .ans { background: #4A3A18; color: #FFC978; }
+.nightMode .blank { border-bottom-color: #FFC978; }
+
+/* ============================================================
+   语音判题注入样式（av-*）—— 拟正式写入插件的内联 <style>
+   配色取自 docs/reference/语音判题-卡片交互原型.svg
+   ============================================================ */
+
+/* ---------- 正面录音条 ---------- */
+#av-front {
+  box-sizing: border-box;
+  width: 100%; max-width: 802px; margin: 14px auto 0;
+  display: flex; align-items: center; gap: 10px;
+  padding: 8px 14px; min-height: 44px;
+  background: #FFF9E6; border: 1px solid #B4B2A9; border-radius: 8px;
+  font-family: inherit; font-size: 13px; line-height: 1.4;
+  color: #2C2C2A; text-align: left;
+}
+#av-front .av-led {
+  flex: 0 0 auto; width: 12px; height: 12px; border-radius: 50%;
+  background: #B4B2A9; /* 待机灰 */
+}
+#av-front[data-state="recording"] .av-led { background: #D85A30; } /* 录音红 */
+#av-front[data-state="confirming"] .av-led { background: #EF9F27; } /* 待确认橙 */
+#av-front[data-state="submitted"] .av-led { background: #1D9E75; } /* 已提交绿 */
+
+.av-btn {
+  appearance: none; -webkit-appearance: none;
+  border: none; background: transparent;
+  padding: 6px 10px; border-radius: 6px;
+  font: inherit; font-size: 14px; font-weight: 500; color: #2C2C2A;
+  cursor: pointer; line-height: 1.3;
+}
+.av-btn:hover { background: rgba(0, 0, 0, 0.05); }
+.av-btn:disabled { color: #9A9890; cursor: default; background: transparent; }
+.av-btn-yes { background: #1D9E75; color: #FFFFFF; padding: 6px 20px; }
+.av-btn-yes:hover { background: #178763; }
+.av-btn-no { background: #FFFFFF; border: 1px solid #B4B2A9; padding: 6px 20px; }
+.av-btn-no:hover { background: #F5F4F0; }
+
+.av-front-status { margin-left: auto; font-size: 12px; color: #5F5E5A; white-space: nowrap; }
+.av-front-timer {
+  font-size: 12px; color: #5F5E5A; white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+#av-front[data-state="idle"] .av-front-timer { visibility: hidden; }
+#av-front[data-state="confirming"] .av-front-timer { margin-left: 0; }
+#av-front[data-state="recording"] .av-front-status,
+#av-front[data-state="confirming"] .av-front-status,
+#av-front[data-state="submitted"] .av-front-status { margin-left: auto; }
+
+/* ---------- 反面判分盒（单一容器） ---------- */
+#av-back-box {
+  box-sizing: border-box;
+  width: 100%; max-width: 802px; margin: 14px auto 0;
+  padding: 14px 16px;
+  background: #FFF9E6; border: 1px solid #B4B2A9; border-radius: 8px;
+  font-family: inherit; font-size: 13px; line-height: 1.6;
+  color: #2C2C2A; text-align: left;
+}
+#av-back-box[data-state="no_record"] {
+  background: transparent; border: none; padding: 12px 2px 4px;
+}
+.av-norecord { color: #888780; font-size: 12px; text-align: center; }
+
+/* 加载态 */
+.av-loading { display: flex; align-items: center; gap: 10px; min-height: 24px; }
+.av-spinner {
+  flex: 0 0 auto; width: 18px; height: 18px; border-radius: 50%;
+  border: 2px solid #B4B2A9; border-top-color: #378ADD;
+  animation: av-spin 0.8s linear infinite;
+}
+@keyframes av-spin { to { transform: rotate(360deg); } }
+.av-stage-text { font-size: 13px; color: #2C2C2A; white-space: nowrap; }
+.av-stage-timer { font-variant-numeric: tabular-nums; }
+
+/* 结果态 */
+.av-head { display: flex; align-items: baseline; gap: 12px; margin-bottom: 6px; }
+.av-head-title { flex: 0 0 auto; font-size: 13px; font-weight: 600; color: #2C2C2A; }
+
+.av-item {
+  position: relative; display: flex; align-items: baseline; flex-wrap: wrap;
+  gap: 2px 10px; padding: 6px 0 6px 16px;
+}
+.av-item::before {
+  content: ""; position: absolute; left: 0; top: 12px;
+  width: 8px; height: 8px; border-radius: 50%; background: #888780;
+}
+.av-item.av-correct::before { background: #1D9E75; }
+.av-item.av-partial::before { background: #BA7517; }
+.av-item.av-wrong::before { background: #D85A30; }
+.av-item-blank { font-size: 12px; font-weight: 600; color: #2C2C2A; white-space: nowrap; }
+.av-item-expected { font-size: 12px; color: #5F5E5A; }
+.av-item-verdict { margin-left: auto; font-size: 12px; font-weight: 600; color: #5F5E5A; white-space: nowrap; }
+.av-item.av-correct .av-item-verdict { color: #0F6E56; }
+.av-item.av-partial .av-item-verdict { color: #854F0B; }
+.av-item.av-wrong .av-item-verdict { color: #A32D2D; }
+.av-item-reason { flex-basis: 100%; font-size: 12px; color: #5F5E5A; }
+
+.av-summary {
+  margin-top: 8px; padding-top: 10px;
+  border-top: 1px solid #B4B2A9;
+  font-size: 12px; color: #5F5E5A;
+}
+.av-suggested { margin-top: 4px; font-size: 12px; color: #5F5E5A; }
+.av-suggested b { color: #2C2C2A; font-weight: 600; }
+.av-degraded {
+  display: inline-block; margin-top: 8px; padding: 2px 10px;
+  font-size: 12px; color: #854F0B;
+  background: #FAEEDA; border: 1px solid #F0D9A8; border-radius: 999px;
+}
+
+/* 异常态 */
+.av-error { font-size: 13px; color: #A32D2D; overflow-wrap: anywhere; }
+
+/* ---------- 夜间模式 ---------- */
+.nightMode #av-front,
+.nightMode #av-back-box { background: #2A2418; border-color: #6B5830; color: #F3E6C4; }
+.nightMode #av-back-box[data-state="no_record"] { background: transparent; border: none; }
+.nightMode #av-front .av-led { background: #8A7A55; }
+.nightMode #av-front[data-state="recording"] .av-led { background: #FF8A6B; }
+.nightMode #av-front[data-state="confirming"] .av-led { background: #F0B25A; }
+.nightMode #av-front[data-state="submitted"] .av-led { background: #4FC79E; }
+.nightMode .av-btn { color: #F3E6C4; }
+.nightMode .av-btn:hover { background: rgba(255, 255, 255, 0.08); }
+.nightMode .av-btn:disabled { color: #9C8F6E; }
+.nightMode .av-btn-no { background: transparent; border-color: #6B5830; }
+.nightMode .av-btn-no:hover { background: rgba(255, 255, 255, 0.08); }
+.nightMode .av-btn-yes { background: #2E9C7A; color: #FFFFFF; }
+.nightMode .av-front-status,
+.nightMode .av-front-timer,
+.nightMode .av-item-expected,
+.nightMode .av-item-reason,
+.nightMode .av-summary,
+.nightMode .av-suggested,
+.nightMode .av-norecord { color: #B6A479; }
+.nightMode .av-suggested b,
+.nightMode .av-item-blank,
+.nightMode .av-stage-text,
+.nightMode .av-head-title { color: #F3E6C4; }
+.nightMode .av-spinner { border-color: #6B5830; border-top-color: #7FB8F0; }
+.nightMode .av-item::before { background: #8A7A55; }
+.nightMode .av-item.av-correct::before { background: #4FC79E; }
+.nightMode .av-item.av-partial::before { background: #E0A03C; }
+.nightMode .av-item.av-wrong::before { background: #FF8A6B; }
+.nightMode .av-item.av-correct .av-item-verdict { color: #7FD8B4; }
+.nightMode .av-item.av-partial .av-item-verdict { color: #F0B25A; }
+.nightMode .av-item.av-wrong .av-item-verdict { color: #FF9A80; }
+.nightMode .av-summary { border-top-color: #6B5830; }
+.nightMode .av-degraded { color: #F0B25A; background: #4A3A18; border-color: #6B5830; }
+.nightMode .av-error { color: #FF9A80; }
+</style>
+</head>
+<body>
+<div class="page">
+
+  <h1 class="page-title">语音判题 · 注入 UI 预览（按 04 文档原型样式）</h1>
+  <p class="page-desc">
+    静态预览页：仅展示视觉与各状态画面，按钮不可点、不连服务。外层卡片使用真实模板
+    <code>templates/style.css</code>，注入控件配色取自原型
+    <code>docs/reference/语音判题-卡片交互原型.svg</code>；确认后会把 <code>av-*</code> 样式写入插件
+    （<code>front_ui.py</code> / <code>back_ui.py</code> / <code>controller.py</code>）。
+  </p>
+  <div class="legend">
+    <span><i style="background:#B4B2A9"></i>待机灰</span>
+    <span><i style="background:#D85A30"></i>录音红 / 错误</span>
+    <span><i style="background:#EF9F27"></i>待确认橙</span>
+    <span><i style="background:#1D9E75"></i>已提交绿</span>
+    <span><i style="background:#BA7517"></i>部分正确琥珀</span>
+    <span><i style="background:#378ADD"></i>加载蓝</span>
+  </div>
+
+  <!-- ================= 正面 ================= -->
+  <section>
+    <div class="sec-head">
+      <h2>一、正面 · 录音条（4 态）</h2>
+      <span class="sub">#av-front · 零剧透，只采集语音</span>
+    </div>
+    <div class="grid">
+
+      <div class="demo">
+        <div class="demo-cap"><span class="st">data-state="idle"</span>待机<span class="note">灰灯 · 「语音作答 (Alt)」</span></div>
+        <div class="card">
+          <div class="ag-card">
+            <div class="ag-head"><span class="ag-title">第六章::项目整体变更控制</span></div>
+            <div class="ag-front"><p>项目整体变更由<span class="blank"></span>负责，需经过<span class="blank"></span>审批后方可实施，并提交<span class="blank"></span>备案。</p></div>
+            <div id="av-front" data-state="idle">
+              <span id="av-front-led" class="av-led"></span>
+              <button id="av-front-btn" type="button" class="av-btn">语音作答 (Alt)</button>
+              <button id="av-front-yes" type="button" class="av-btn av-btn-yes" style="display:none">是</button>
+              <button id="av-front-no" type="button" class="av-btn av-btn-no" style="display:none">否</button>
+              <span id="av-front-status" class="av-front-status"></span>
+              <span id="av-front-timer" class="av-front-timer">00:00</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="demo">
+        <div class="demo-cap"><span class="st">data-state="recording"</span>录音中<span class="note">红灯 · 按钮变「停止」· 计时自走</span></div>
+        <div class="card">
+          <div class="ag-card">
+            <div class="ag-head"><span class="ag-title">第六章::项目整体变更控制</span></div>
+            <div class="ag-front"><p>项目整体变更由<span class="blank"></span>负责，需经过<span class="blank"></span>审批后方可实施，并提交<span class="blank"></span>备案。</p></div>
+            <div id="av-front" data-state="recording">
+              <span id="av-front-led" class="av-led"></span>
+              <button id="av-front-btn" type="button" class="av-btn">停止</button>
+              <button id="av-front-yes" type="button" class="av-btn av-btn-yes" style="display:none">是</button>
+              <button id="av-front-no" type="button" class="av-btn av-btn-no" style="display:none">否</button>
+              <span id="av-front-status" class="av-front-status">正在录音…</span>
+              <span id="av-front-timer" class="av-front-timer">00:07</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="demo">
+        <div class="demo-cap"><span class="st">data-state="confirming"</span>待确认<span class="note">橙灯 · 隐藏主按钮 · 显示「是」「否」· 计时冻结</span></div>
+        <div class="card">
+          <div class="ag-card">
+            <div class="ag-head"><span class="ag-title">第六章::项目整体变更控制</span></div>
+            <div class="ag-front"><p>项目整体变更由<span class="blank"></span>负责，需经过<span class="blank"></span>审批后方可实施，并提交<span class="blank"></span>备案。</p></div>
+            <div id="av-front" data-state="confirming">
+              <span id="av-front-led" class="av-led"></span>
+              <button id="av-front-btn" type="button" class="av-btn" disabled style="display:none">语音作答</button>
+              <button id="av-front-yes" type="button" class="av-btn av-btn-yes">是</button>
+              <button id="av-front-no" type="button" class="av-btn av-btn-no">否</button>
+              <span id="av-front-status" class="av-front-status">确认提交本次录音？</span>
+              <span id="av-front-timer" class="av-front-timer">00:07</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="demo">
+        <div class="demo-cap"><span class="st">data-state="submitted"</span>已提交<span class="note">绿灯 · 按钮灰色禁用 · 计时冻结</span></div>
+        <div class="card">
+          <div class="ag-card">
+            <div class="ag-head"><span class="ag-title">第六章::项目整体变更控制</span></div>
+            <div class="ag-front"><p>项目整体变更由<span class="blank"></span>负责，需经过<span class="blank"></span>审批后方可实施，并提交<span class="blank"></span>备案。</p></div>
+            <div id="av-front" data-state="submitted">
+              <span id="av-front-led" class="av-led"></span>
+              <button id="av-front-btn" type="button" class="av-btn" disabled>语音作答 (Alt)</button>
+              <button id="av-front-yes" type="button" class="av-btn av-btn-yes" style="display:none">是</button>
+              <button id="av-front-no" type="button" class="av-btn av-btn-no" style="display:none">否</button>
+              <span id="av-front-status" class="av-front-status">作答已记录，翻面查看判分</span>
+              <span id="av-front-timer" class="av-front-timer">00:07</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+    </div>
+  </section>
+
+  <!-- ================= 反面：加载态 ================= -->
+  <section>
+    <div class="sec-head">
+      <h2>二、反面 · 判分盒子加载态（4 阶段）</h2>
+      <span class="sub">#av-back-box · spinner + 阶段文案 + 计时；与结果共用同一容器</span>
+    </div>
+    <div class="grid">
+
+      <div class="demo">
+        <div class="demo-cap"><span class="st">data-state="checking"</span>检查结果…<span class="note">无计时</span></div>
+        <div class="card">
+          <div class="ag-card">
+            <div class="ag-head"><span class="ag-title">第六章::项目整体变更控制</span></div>
+            <div class="ag-back"><p>项目整体变更由<span class="ans">变更控制委员会（CCB）</span>负责，需经过<span class="ans">CCB</span>审批后方可实施，并提交<span class="ans">变更管理计划</span>备案。</p></div>
+            <div id="av-back-box" class="av-box" data-state="checking">
+              <div class="av-loading">
+                <div class="av-spinner" aria-hidden="true"></div>
+                <span class="av-stage-text">检查结果…</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="demo">
+        <div class="demo-cap"><span class="st">data-state="starting_model"</span>启动转写模型中…<span class="note">计时 00:02</span></div>
+        <div class="card">
+          <div class="ag-card">
+            <div class="ag-head"><span class="ag-title">第六章::项目整体变更控制</span></div>
+            <div class="ag-back"><p>项目整体变更由<span class="ans">变更控制委员会（CCB）</span>负责，需经过<span class="ans">CCB</span>审批后方可实施，并提交<span class="ans">变更管理计划</span>备案。</p></div>
+            <div id="av-back-box" class="av-box" data-state="starting_model">
+              <div class="av-loading">
+                <div class="av-spinner" aria-hidden="true"></div>
+                <span class="av-stage-text">启动转写模型中… 00:02</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="demo">
+        <div class="demo-cap"><span class="st">data-state="transcribing"</span>转写中…<span class="note">计时 00:04</span></div>
+        <div class="card">
+          <div class="ag-card">
+            <div class="ag-head"><span class="ag-title">第六章::项目整体变更控制</span></div>
+            <div class="ag-back"><p>项目整体变更由<span class="ans">变更控制委员会（CCB）</span>负责，需经过<span class="ans">CCB</span>审批后方可实施，并提交<span class="ans">变更管理计划</span>备案。</p></div>
+            <div id="av-back-box" class="av-box" data-state="transcribing">
+              <div class="av-loading">
+                <div class="av-spinner" aria-hidden="true"></div>
+                <span class="av-stage-text">转写中… 00:04</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="demo">
+        <div class="demo-cap"><span class="st">data-state="scoring"</span>打分中…<span class="note">计时 00:03</span></div>
+        <div class="card">
+          <div class="ag-card">
+            <div class="ag-head"><span class="ag-title">第六章::项目整体变更控制</span></div>
+            <div class="ag-back"><p>项目整体变更由<span class="ans">变更控制委员会（CCB）</span>负责，需经过<span class="ans">CCB</span>审批后方可实施，并提交<span class="ans">变更管理计划</span>备案。</p></div>
+            <div id="av-back-box" class="av-box" data-state="scoring">
+              <div class="av-loading">
+                <div class="av-spinner" aria-hidden="true"></div>
+                <span class="av-stage-text">打分中… 00:03</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+    </div>
+  </section>
+
+  <!-- ================= 反面：结果态 ================= -->
+  <section>
+    <div class="sec-head">
+      <h2>三、反面 · 判分结果（只显示部分正确 / 错误）</h2>
+      <span class="sub">#av-back-box · 不显示识别原文；正确的空整行不显示，只留总体结论与建议评分</span>
+    </div>
+    <div class="grid">
+
+      <div class="demo">
+        <div class="demo-cap"><span class="st">data-state="result"</span>逐空判分<span class="note">建议评分：重来</span></div>
+        <div class="card">
+          <div class="ag-card">
+            <div class="ag-head"><span class="ag-title">第六章::项目整体变更控制</span></div>
+            <div class="ag-back"><p>项目整体变更由<span class="ans">变更控制委员会（CCB）</span>负责，需经过<span class="ans">CCB</span>审批后方可实施，并提交<span class="ans">变更管理计划</span>备案。</p></div>
+            <div id="av-back-box" class="av-box" data-state="result">
+              <div class="av-head">
+                <span class="av-head-title">逐空判分</span>
+              </div>
+              <div class="av-item av-partial">
+                <span class="av-item-blank">第2空</span>
+                <span class="av-item-expected">标准答案：CCB</span>
+                <span class="av-item-verdict">部分正确</span>
+                <span class="av-item-reason">口述「CCB」为简称，建议补全全称</span>
+              </div>
+              <div class="av-item av-wrong">
+                <span class="av-item-blank">第3空</span>
+                <span class="av-item-expected">标准答案：变更管理计划</span>
+                <span class="av-item-verdict">错误</span>
+                <span class="av-item-reason">口述「变更计划」漏了「管理」二字</span>
+              </div>
+              <div class="av-summary">总体：答对 1/3 空；空 2 建议补全全称，空 3 漏字。</div>
+              <div class="av-suggested">建议评分：<b>重来</b></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="demo">
+        <div class="demo-cap"><span class="st">data-state="degraded"</span>降级判分<span class="note">确定性层结果 + 降级标注</span></div>
+        <div class="card">
+          <div class="ag-card">
+            <div class="ag-head"><span class="ag-title">第六章::项目整体变更控制</span></div>
+            <div class="ag-back"><p>项目整体变更由<span class="ans">变更控制委员会（CCB）</span>负责，需经过<span class="ans">CCB</span>审批后方可实施，并提交<span class="ans">变更管理计划</span>备案。</p></div>
+            <div id="av-back-box" class="av-box" data-state="degraded">
+              <div class="av-head">
+                <span class="av-head-title">逐空判分</span>
+              </div>
+              <div class="av-item av-partial">
+                <span class="av-item-blank">第2空</span>
+                <span class="av-item-expected">标准答案：CCB</span>
+                <span class="av-item-verdict">部分正确</span>
+                <span class="av-item-reason">口述「CCB」为简称，建议补全全称</span>
+              </div>
+              <div class="av-item av-wrong">
+                <span class="av-item-blank">第3空</span>
+                <span class="av-item-expected">标准答案：变更管理计划</span>
+                <span class="av-item-verdict">错误</span>
+                <span class="av-item-reason">口述「变更计划」漏了「管理」二字</span>
+              </div>
+              <div class="av-summary">总体：答对 1/3 空；空 2 建议补全全称，空 3 漏字。</div>
+              <div class="av-suggested">建议评分：<b>重来</b></div>
+              <div class="av-degraded">LLM 不可用，已降级</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="demo">
+        <div class="demo-cap"><span class="st">data-state="result"</span>全部正确<span class="note">无逐空行，仅总体结论 + 建议评分</span></div>
+        <div class="card">
+          <div class="ag-card">
+            <div class="ag-head"><span class="ag-title">第六章::项目整体变更控制</span></div>
+            <div class="ag-back"><p>项目整体变更由<span class="ans">变更控制委员会（CCB）</span>负责，需经过<span class="ans">CCB</span>审批后方可实施，并提交<span class="ans">变更管理计划</span>备案。</p></div>
+            <div id="av-back-box" class="av-box" data-state="result">
+              <div class="av-head">
+                <span class="av-head-title">逐空判分</span>
+              </div>
+              <div class="av-summary">总体：答对 3/3 空，全部正确。</div>
+              <div class="av-suggested">建议评分：<b>容易</b></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+    </div>
+  </section>
+
+  <!-- ================= 反面：异常态 + 未录音 ================= -->
+  <section>
+    <div class="sec-head">
+      <h2>四、反面 · 异常态（4 种文案）与未录音</h2>
+      <span class="sub">#av-back-box · 失败显示原因，绝不无限转圈</span>
+    </div>
+    <div class="grid">
+
+      <div class="demo">
+        <div class="demo-cap"><span class="st">data-state="error"</span>服务未启动</div>
+        <div class="card">
+          <div class="ag-card">
+            <div class="ag-head"><span class="ag-title">第六章::项目整体变更控制</span></div>
+            <div class="ag-back"><p>项目整体变更由<span class="ans">变更控制委员会（CCB）</span>负责，需经过<span class="ans">CCB</span>审批后方可实施，并提交<span class="ans">变更管理计划</span>备案。</p></div>
+            <div id="av-back-box" class="av-box" data-state="error">
+              <div class="av-error">判分服务未启动，请先运行 scripts\voice_start_service.bat</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="demo">
+        <div class="demo-cap"><span class="st">data-state="error"</span>evoice 口令失效</div>
+        <div class="card">
+          <div class="ag-card">
+            <div class="ag-head"><span class="ag-title">第六章::项目整体变更控制</span></div>
+            <div class="ag-back"><p>项目整体变更由<span class="ans">变更控制委员会（CCB）</span>负责，需经过<span class="ans">CCB</span>审批后方可实施，并提交<span class="ans">变更管理计划</span>备案。</p></div>
+            <div id="av-back-box" class="av-box" data-state="error">
+              <div class="av-error">evoice 口令失效，请检查本地口令配置</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="demo">
+        <div class="demo-cap"><span class="st">data-state="error"</span>录音失败</div>
+        <div class="card">
+          <div class="ag-card">
+            <div class="ag-head"><span class="ag-title">第六章::项目整体变更控制</span></div>
+            <div class="ag-back"><p>项目整体变更由<span class="ans">变更控制委员会（CCB）</span>负责，需经过<span class="ans">CCB</span>审批后方可实施，并提交<span class="ans">变更管理计划</span>备案。</p></div>
+            <div id="av-back-box" class="av-box" data-state="error">
+              <div class="av-error">录音失败，请检查麦克风设备（录音设备打开/读取失败: PortAudio error -9999）</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="demo">
+        <div class="demo-cap"><span class="st">data-state="error"</span>通用失败</div>
+        <div class="card">
+          <div class="ag-card">
+            <div class="ag-head"><span class="ag-title">第六章::项目整体变更控制</span></div>
+            <div class="ag-back"><p>项目整体变更由<span class="ans">变更控制委员会（CCB）</span>负责，需经过<span class="ans">CCB</span>审批后方可实施，并提交<span class="ans">变更管理计划</span>备案。</p></div>
+            <div id="av-back-box" class="av-box" data-state="error">
+              <div class="av-error">转写失败，请检查口令或服务（evoice 请求超时）</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="demo">
+        <div class="demo-cap"><span class="st">data-state="no_record"</span>未录音直接翻面<span class="note">中性灰 · 不调服务、不转圈</span></div>
+        <div class="card">
+          <div class="ag-card">
+            <div class="ag-head"><span class="ag-title">第六章::项目整体变更控制</span></div>
+            <div class="ag-back"><p>项目整体变更由<span class="ans">变更控制委员会（CCB）</span>负责，需经过<span class="ans">CCB</span>审批后方可实施，并提交<span class="ans">变更管理计划</span>备案。</p></div>
+            <div id="av-back-box" class="av-box" data-state="no_record">
+              <div class="av-norecord">未录音，本次不判分</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+    </div>
+  </section>
+
+  <!-- ================= 夜间模式 ================= -->
+  <section>
+    <div class="sec-head">
+      <h2>五、夜间模式（.nightMode）对照</h2>
+      <span class="sub">暗色卡片下的录音条与判分盒</span>
+    </div>
+    <div class="grid">
+
+      <div class="demo">
+        <div class="demo-cap"><span class="st">nightMode</span>正面 · 录音中</div>
+        <div class="nightMode card">
+          <div class="ag-card">
+            <div class="ag-head"><span class="ag-title">第六章::项目整体变更控制</span></div>
+            <div class="ag-front"><p>项目整体变更由<span class="blank"></span>负责，需经过<span class="blank"></span>审批后方可实施，并提交<span class="blank"></span>备案。</p></div>
+            <div id="av-front" data-state="recording">
+              <span id="av-front-led" class="av-led"></span>
+              <button id="av-front-btn" type="button" class="av-btn">停止</button>
+              <span id="av-front-status" class="av-front-status">正在录音…</span>
+              <span id="av-front-timer" class="av-front-timer">00:07</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="demo">
+        <div class="demo-cap"><span class="st">nightMode</span>反面 · 逐空判分</div>
+        <div class="nightMode card">
+          <div class="ag-card">
+            <div class="ag-head"><span class="ag-title">第六章::项目整体变更控制</span></div>
+            <div class="ag-back"><p>项目整体变更由<span class="ans">变更控制委员会（CCB）</span>负责，需经过<span class="ans">CCB</span>审批后方可实施，并提交<span class="ans">变更管理计划</span>备案。</p></div>
+            <div id="av-back-box" class="av-box" data-state="result">
+              <div class="av-head">
+                <span class="av-head-title">逐空判分</span>
+              </div>
+              <div class="av-item av-partial">
+                <span class="av-item-blank">第2空</span>
+                <span class="av-item-expected">标准答案：CCB</span>
+                <span class="av-item-verdict">部分正确</span>
+                <span class="av-item-reason">口述「CCB」为简称，建议补全全称</span>
+              </div>
+              <div class="av-item av-wrong">
+                <span class="av-item-blank">第3空</span>
+                <span class="av-item-expected">标准答案：变更管理计划</span>
+                <span class="av-item-verdict">错误</span>
+                <span class="av-item-reason">口述「变更计划」漏了「管理」二字</span>
+              </div>
+              <div class="av-summary">总体：答对 1/3 空；空 2 建议补全全称，空 3 漏字。</div>
+              <div class="av-suggested">建议评分：<b>重来</b></div>
+              <div class="av-degraded">LLM 不可用，已降级</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="demo">
+        <div class="demo-cap"><span class="st">nightMode</span>反面 · 加载中</div>
+        <div class="nightMode card">
+          <div class="ag-card">
+            <div class="ag-head"><span class="ag-title">第六章::项目整体变更控制</span></div>
+            <div class="ag-back"><p>项目整体变更由<span class="ans">变更控制委员会（CCB）</span>负责，需经过<span class="ans">CCB</span>审批后方可实施，并提交<span class="ans">变更管理计划</span>备案。</p></div>
+            <div id="av-back-box" class="av-box" data-state="scoring">
+              <div class="av-loading">
+                <div class="av-spinner" aria-hidden="true"></div>
+                <span class="av-stage-text">打分中… 00:03</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+    </div>
+  </section>
+
+</div>
+</body>
+</html>

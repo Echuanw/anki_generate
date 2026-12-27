@@ -1,6 +1,6 @@
 {
   "service_url": "http://127.0.0.1:18765",
-  "hotkey": "V",
+  "hotkey": "Alt",
   "request_timeout": 420,
   "auto_click_rating": false,
   "max_record_seconds": 300,

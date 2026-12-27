@@ -14,7 +14,7 @@
         其它组合抛 ValueError。
   - render_state(state: str, elapsed: float = 0.0) -> dict，键：state / label / led / button / timer
         计时格式 mm:ss（elapsed 向下取整到秒）；
-        idle:       label 含「语音作答」与「V」，led="gray"，button="record"，timer 为 "00:00"
+        idle:       label 含「语音作答」与「Alt」，led="gray"，button="record"，timer 为 "00:00"
         recording:  label 含「正在录音」和「点击停止」以及 mm:ss 计时，led="red"，button="stop"
         confirming: label == "确认提交本次录音？"，led="orange"，button="confirm"
         submitted:  label == "作答已记录，翻面查看判分"，led="green"，button="disabled"
@@ -80,7 +80,7 @@ def test_transition_invalid_raises():
 def test_render_idle():
     r = front_ui.render_state("idle")
     assert r["state"] == "idle"
-    assert "语音作答" in r["label"] and "V" in r["label"]
+    assert "语音作答" in r["label"] and "Alt" in r["label"]
     assert r["led"] == "gray"
     assert r["button"] == "record"
     assert r["timer"] == "00:00"
@@ -230,3 +230,38 @@ def test_controller_unknown_av_message_consumed_but_state_unchanged():
     handled, res = controller.handle_js_message((False, None), "av:no_such_action", None)
     assert handled is True
     assert controller.get_front_state() == "idle"
+
+
+# ------------------------------ 长按 Alt 热键 ------------------------------ #
+def test_front_markup_default_hotkey_is_alt_hold():
+    html = front_ui.build_front_markup()
+    assert "语音作答 (Alt)" in html
+    assert "按住 Alt 说话" in html, "按钮 title 应提示长按 Alt 说话"
+
+
+def test_front_script_alt_uses_hold_keydown_and_keyup():
+    js = front_ui.build_front_script("alt")
+    assert "av:front_stop" in js
+    assert "keyup" in js and "keydown" in js
+    assert "alt" in js.lower()
+    assert "__avFrontKeydown" in js, "应清理上一张卡注册的旧监听，避免重复触发"
+    assert "blur" in js, "窗口失焦要兜底停止录音"
+
+
+def test_controller_front_stop_only_valid_in_recording():
+    controller.reset_front_state()
+    handled, res = controller.handle_js_message((False, None), "av:front_stop", None)
+    assert handled is True and res.get("ok") is False
+    assert controller.get_front_state() == "idle"
+
+    controller.handle_js_message((False, None), "av:front_toggle", None)
+    assert controller.get_front_state() == "recording"
+    handled, res = controller.handle_js_message((False, None), "av:front_stop", None)
+    assert handled is True and res.get("ok") is True
+    assert controller.get_front_state() == "confirming"
+
+    # 待确认态再发 front_stop 不生效
+    handled, res = controller.handle_js_message((False, None), "av:front_stop", None)
+    assert handled is True and res.get("ok") is False
+    assert controller.get_front_state() == "confirming"
+    controller.reset_front_state()

@@ -34,6 +34,14 @@ _ALL_STATES = LOADING_STATES + ("result", "degraded", "error", "no_record")
 # 未录音直接翻面时的中性提示文案（静态、不转圈）。
 _NO_RECORD_TEXT = "未录音，本次不判分"
 
+# 加载态文案（不含计时；计时由 .av-stage-timer 单独展示并每秒刷新）。
+_LOADING_LABELS = {
+    "checking": "检查结果…",
+    "starting_model": "启动转写模型中…",
+    "transcribing": "转写中…",
+    "scoring": "打分中…",
+}
+
 # 建议评分按钮名（suggested_button → 中文按钮名）。
 _BUTTON_LABELS = {"again": "重来", "good": "良好", "easy": "容易"}
 
@@ -110,41 +118,80 @@ def render_back_state(
 
 
 def _loading_inner_html(state: str, elapsed: float) -> str:
-    """加载态内部 HTML：spinner + 阶段文案 + 计时。"""
-    timer = format_timer(elapsed)
-    if state == "checking":
-        label = "检查结果…"
-    elif state == "starting_model":
-        label = f"启动转写模型中… {timer}"
-    elif state == "transcribing":
-        label = f"转写中… {timer}"
-    else:  # scoring
-        label = f"打分中… {timer}"
+    """加载态内部 HTML：spinner + 阶段文案（+ 计时 span，checking 不显示计时）。
+
+    计时放进独立的 `.av-stage-timer`（带 data-elapsed 起始秒数），由注入的
+    `build_back_tick_script()` 每 250ms 刷新 mm:ss；避免整段文案无法单独更新。
+    """
+    label = _LOADING_LABELS[state]
+    timer_html = ""
+    if state != "checking":
+        sec = max(float(elapsed), 0.0)
+        timer_html = (
+            ' <span class="av-stage-timer" data-elapsed="'
+            + f'{sec:.3f}">{escape(format_timer(sec))}</span>'
+        )
     return (
         '<div class="av-loading">'
-        '<div class="av-spinner" aria-hidden="true">◌</div>'
-        f'<span class="av-stage-text">{escape(label)}</span>'
+        '<div class="av-spinner" aria-hidden="true"></div>'
+        f'<span class="av-stage-text">{escape(label)}{timer_html}</span>'
         "</div>"
     )
 
 
-def _result_inner_html(result: dict | None, degraded: bool) -> str:
-    """结果态内部 HTML：识别文本 + 逐空判分 + 总体结论 + 建议评分（+ 降级标注）。"""
-    result = result if isinstance(result, dict) else {}
-    parts: list = []
+def build_back_tick_script() -> str:
+    """反面加载态计时器 JS（自执行）：每 250ms 刷新 .av-stage-timer 的 mm:ss。
 
-    transcript = str(result.get("transcript", "") or "")
-    parts.append(
-        '<div class="av-transcript"><span class="av-transcript-label">识别文本：</span>'
-        f"{escape(transcript)}</div>"
-    )
+    - 先清除上一次注册的 window.__avBackTimer，避免定时器叠加；
+    - 仅当 #av-back-box 的 data-state 属于加载态且存在 .av-stage-timer 时启动；
+    - 起始秒数取计时 span 的 data-elapsed（Python 端传入），按真实时间递增；
+    - 盒子被移除或替换为非加载态（结果/错误/未录音）时自动停止并清理。
+    """
+    return """(function() {
+  if (window.__avBackTimer) { clearInterval(window.__avBackTimer); window.__avBackTimer = null; }
+  var box = document.getElementById("av-back-box");
+  if (!box) { return; }
+  var st = box.getAttribute("data-state") || "";
+  if (["checking", "starting_model", "transcribing", "scoring"].indexOf(st) < 0) { return; }
+  var el = box.querySelector(".av-stage-timer");
+  if (!el) { return; }
+  var base = parseFloat(el.getAttribute("data-elapsed") || "0");
+  if (!isFinite(base) || base < 0) { base = 0; }
+  var startTs = Date.now() - base * 1000;
+  function fmt(sec) {
+    if (sec < 0) { sec = 0; }
+    var t = Math.floor(sec);
+    var m = Math.floor(t / 60);
+    var s = t % 60;
+    return (m < 10 ? "0" + m : "" + m) + ":" + (s < 10 ? "0" + s : "" + s);
+  }
+  function tick() {
+    var curBox = document.getElementById("av-back-box");
+    var cur = curBox ? curBox.querySelector(".av-stage-timer") : null;
+    if (!cur) { clearInterval(window.__avBackTimer); window.__avBackTimer = null; return; }
+    cur.textContent = fmt((Date.now() - startTs) / 1000);
+  }
+  tick();
+  window.__avBackTimer = setInterval(tick, 250);
+})();"""
+
+
+def _result_inner_html(result: dict | None, degraded: bool) -> str:
+    """结果态内部 HTML：标题 + 逐空判分（仅部分正确/错误）+ 总体结论 + 建议评分（+ 降级标注）。
+
+    不显示识别原文（transcript）；判定为 correct 的空整行不显示，只保留需要关注的空。
+    """
+    result = result if isinstance(result, dict) else {}
+    parts: list = ['<div class="av-head"><span class="av-head-title">逐空判分</span></div>']
 
     for item in result.get("results") or []:
         if not isinstance(item, dict):
             continue
+        verdict = str(item.get("verdict", "") or "")
+        if verdict == "correct":
+            continue  # 正确的空不展示，避免刷屏；总体结论里已含答对数量
         blank = item.get("blank")
         expected = str(item.get("expected", "") or "")
-        verdict = str(item.get("verdict", "") or "")
         reason = str(item.get("reason", "") or "")
         cls = verdict_class(verdict)
         label = verdict_label(verdict)

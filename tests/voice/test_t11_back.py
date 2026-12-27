@@ -28,14 +28,16 @@
           `<div id="av-back-box" class="av-box" data-state="{state}">...</div>`（加载态与结果态用同一容器，只换内部内容）；
         * 加载态内部含 class="av-spinner" 的转圈元素 + 阶段文案 + 计时；
         * 结果态内部含：
-            - 识别文本区（class="av-transcript"）显示 result["transcript"]
-            - 每个空一项（class 含 "av-item" 与 verdict_class(verdict)）：第 n 空、标准答案、判定标签（verdict_label）、理由 reason
+            - 标题「逐空判分」（class="av-head-title"）；不显示识别原文（无 av-transcript，不含 transcript）
+            - 只展示判定非 correct 的空（class 含 "av-item" 与 verdict_class(verdict)）：第 n 空、标准答案、
+              判定标签（verdict_label）、理由 reason；verdict == "correct" 的空整行不显示
             - 总体结论（class="av-summary"）显示 result["summary"]
-            - 建议评分：含「建议评分」字样与 suggested_button（again→再次/重来，good→良好，easy→容易）
+            - 建议评分：含「建议评分」字样与 suggested_button（again→重来，good→良好，easy→容易）
             - degraded=True 时额外含「LLM 不可用，已降级」
+            - 全部空都 correct 时：无 av-item 行，仅总体结论 + 建议评分
         * error 态内部显示与 render_back_state 相同的主文案（按 code 区分，见上）
         * no_record 态内部显示「未录音，本次不判分」：中性灰文案（color 为灰），不含 spinner/加载动画
-        * 所有动态文本必须 HTML 转义（如 transcript 含 `<script>` 不得出现原样标签）
+        * 所有动态文本必须 HTML 转义（如 summary / expected / reason 含 `<script>` 不得出现原样标签）
         * 所有加载态 HTML 中必须含 class="av-spinner"
   - resolve_display(entry: dict | None) -> tuple[str, dict | None]：把 controller.TaskStore 的条目映射为 (state, result)
         * None → ("no_record", None)（未录音直接翻面：不调服务、中性提示、绝不无限转圈）
@@ -114,6 +116,27 @@ def test_loading_states_text_and_spinner(state, elapsed, expect_text):
     assert _count_box(r["html"]) == 1
 
 
+def test_loading_html_has_tick_span_for_timed_states():
+    """非 checking 的加载态：计时放入独立 .av-stage-timer（带 data-elapsed），供 JS 每秒刷新。"""
+    for state in ("starting_model", "transcribing", "scoring"):
+        html = back_ui.render_box_html(state, 4.9)
+        assert 'class="av-stage-timer"' in html, f"{state} 应包含可刷新的计时 span"
+        assert 'data-elapsed="4.900"' in html
+        assert ">00:04</span>" in html
+    checking = back_ui.render_box_html("checking", 0)
+    assert "av-stage-timer" not in checking, "checking 阶段不显示计时"
+
+
+def test_back_tick_script_refreshes_timer_and_cleans_up():
+    js = back_ui.build_back_tick_script()
+    assert "av-stage-timer" in js
+    assert "data-elapsed" in js
+    assert "setInterval" in js and "clearInterval" in js
+    assert "__avBackTimer" in js
+    for state in ("starting_model", "transcribing", "scoring"):
+        assert state in js
+
+
 def test_result_state_contents():
     r = back_ui.render_back_state("result", 0, result=RESULT)
     assert r["state"] == "result"
@@ -122,14 +145,36 @@ def test_result_state_contents():
     html = r["html"]
     assert _count_box(html) == 1
     assert "av-spinner" not in html, "结果态不应再显示 loading spinner"
-    assert "包括整体规划还有整体空制" in html
-    assert "整体规划" in html and "整体控制" in html and "需求规格" in html
-    assert "av-correct" in html and "av-partial" in html and "av-wrong" in html
-    assert "正确" in html and "部分正确" in html and "错误" in html
-    assert "与标准答案一致" in html
+    assert "逐空判分" in html
+    # 不显示识别原文
+    assert "包括整体规划还有整体空制" not in html, "不应显示识别原文"
+    assert "av-transcript" not in html and "识别文本" not in html
+    # 只显示部分正确 / 错误的空；正确的空整行不显示
+    assert "整体控制" in html and "需求规格" in html
+    assert "av-partial" in html and "av-wrong" in html
+    assert "av-correct" not in html, "正确的空不应出现在判分盒里"
+    assert "整体规划" not in html and "与标准答案一致" not in html
+    assert "部分正确" in html and "错误" in html
     assert "答对 1/3 空" in html
     assert "建议评分" in html
     assert "LLM 不可用，已降级" not in html
+
+
+def test_result_state_all_correct_shows_only_summary_and_suggested():
+    all_ok = dict(
+        RESULT,
+        results=[
+            {"blank": 1, "expected": "整体规划", "verdict": "correct", "reason": "一致"},
+            {"blank": 2, "expected": "整体控制", "verdict": "correct", "reason": "一致"},
+        ],
+        summary="答对 2/2 空，全部正确。",
+        suggested_button="easy",
+    )
+    html = back_ui.render_box_html("result", 0, result=all_ok)
+    assert "av-item" not in html, "全部正确时不应有逐空行"
+    assert "答对 2/2 空" in html
+    assert "建议评分" in html and "容易" in html
+    assert "逐空判分" in html
 
 
 def test_degraded_state_has_marker():
@@ -232,12 +277,16 @@ def test_html_escaping_prevents_injection():
         RESULT,
         transcript='<script>alert("x")</script>',
         summary='<img src=x onerror=alert(1)>',
-        results=[{"blank": 1, "expected": "<b>答案</b>", "verdict": "correct", "reason": "<i>r</i>"}],
+        results=[
+            {"blank": 1, "expected": "<b>答案</b>", "verdict": "wrong", "reason": "<i>r</i>"},
+        ],
     )
     html = back_ui.render_box_html("result", 0, result=evil)
     assert "<script>alert" not in html
     assert "<img src=x" not in html
-    assert "&lt;script&gt;" in html
+    assert "&lt;script&gt;" not in html, "识别原文不展示，不应出现在 HTML 中"
+    assert "&lt;img src=x" in html
+    assert "&lt;b&gt;答案&lt;/b&gt;" in html and "&lt;i&gt;r&lt;/i&gt;" in html
 
 
 def test_invalid_state_raises():
@@ -595,3 +644,42 @@ def test_confirming_submit_then_ready_update_shows_result_on_answer():
         assert controller.get_front_state() == "submitted"
     finally:
         _reset(controller)
+
+
+# ------------------------- 注入样式（ui_style / card_will_show） ------------------------- #
+def test_card_will_show_injects_style_on_question_and_answer():
+    """正面与反面都要注入 av-* 样式；只有正面额外注入录音条与脚本。"""
+    from anki_addon import controller, ui_style
+
+    style = ui_style.build_ui_style()
+    assert style.startswith('<style id="av-ui-style">') and style.endswith("</style>")
+    for sel in ("#av-front", ".av-btn", "#av-back-box", ".av-spinner", ".av-item",
+                ".av-summary", ".nightMode #av-back-box"):
+        assert sel in style, f"样式缺少选择器 {sel}"
+
+    # 宽度与模板 .ag-card 对齐（760 + 20*2 padding + 1*2 border = 802px 外宽），居中
+    assert style.count("width: 100%; max-width: 802px; margin: 14px auto 0;") == 2
+
+    q = controller.on_card_will_show("<p>Q</p>", None, "reviewQuestion")
+    assert '<style id="av-ui-style">' in q
+    assert 'id="av-front"' in q and 'id="av-front-btn"' in q
+    assert "__avFrontSetState" in q
+
+    a = controller.on_card_will_show("<p>A</p>", None, "reviewAnswer")
+    assert '<style id="av-ui-style">' in a and "#av-back-box" in a
+    assert 'id="av-front"' not in a, "反面不应再注入正面录音条"
+
+    assert controller.on_card_will_show("<p>X</p>", None, "browserQuestion") == "<p>X</p>"
+    assert controller.on_card_will_show(None, None, "reviewQuestion") is None
+
+
+def test_ui_style_background_matches_card_background():
+    """正反面容器底色与卡片一致（#FFF9E6；夜间 #2A2418），并含计时数字样式。"""
+    from anki_addon import ui_style
+
+    style = ui_style.build_ui_style()
+    assert style.count("background: #FFF9E6;") == 2
+    assert "background: #2A2418;" in style
+    assert "#F1EFE8" not in style
+    assert "#3B3428" not in style
+    assert ".av-stage-timer" in style

@@ -8,6 +8,7 @@
   - 正面状态机（T9）：idle(待机) → recording(录音中) → confirming(待确认) →
     submitted(已提交) / idle；handle_js_message 处理：
       av:front_toggle        idle 开始录音 / recording 停止（进入待确认）
+      av:front_stop          仅 recording 有效：松开快捷键（长按 Alt）停止录音 → 待确认
       av:front_confirm_yes   待确认点「是」：提交本次录音去转写判分 → 已提交
       av:front_confirm_no    待确认点「否」：丢弃本次录音（不提交）→ 待机
     on_card_will_show 注入正面 UI；on_show_question 复位/恢复状态并推送；
@@ -30,6 +31,7 @@ from pathlib import Path
 
 from . import back_ui
 from . import front_ui
+from . import ui_style
 from .client import ServiceError
 
 log = logging.getLogger("anki_voice.controller")
@@ -38,7 +40,7 @@ log = logging.getLogger("anki_voice.controller")
 # auto_click_rating / save_history 默认关闭，对应「仅提示不代点」「结果不留存」决策。
 DEFAULT_ADDON_CONFIG: dict = {
     "service_url": "http://127.0.0.1:18765",
-    "hotkey": "V",
+    "hotkey": "Alt",
     "request_timeout": 420,
     "auto_click_rating": False,
     "max_record_seconds": 300,
@@ -158,12 +160,25 @@ def _discard_by_card(card) -> bool:
 def on_card_will_show(html: str, card, context: str) -> str:
     """gui_hooks.card_will_show 过滤回调。
 
-    仅当 context == "reviewQuestion" 且 html 为 str 时，在正面注入录音按钮 UI；
-    其它情况原样返回 html。
+    - context == "reviewQuestion"：追加注入样式（ui_style）+ 正面录音条 + 正面脚本；
+    - context == "reviewAnswer"：仅追加注入样式（反面判分盒由 on_show_answer 注入，
+      样式需随反面 HTML 一起进入 WebView 才生效）；
+    - 其它情况原样返回 html。
     """
-    if context == "reviewQuestion" and isinstance(html, str):
-        hotkey = str(load_addon_config().get("hotkey", "V")).lower()
-        return html + front_ui.build_front_markup() + "<script>" + front_ui.build_front_script(hotkey) + "</script>"
+    if not isinstance(html, str):
+        return html
+    if context == "reviewQuestion":
+        hotkey = str(load_addon_config().get("hotkey", "Alt")).lower()
+        return (
+            html
+            + ui_style.build_ui_style()
+            + front_ui.build_front_markup(hotkey)
+            + "<script>"
+            + front_ui.build_front_script(hotkey)
+            + "</script>"
+        )
+    if context == "reviewAnswer":
+        return html + ui_style.build_ui_style()
     return html
 
 
@@ -229,6 +244,8 @@ def handle_js_message(handled, message, context):
     - "av:front_toggle"：idle → 开始录音（状态 recording，并发起后台录音）；
       recording → 停止（状态 confirming 待确认，并通知服务立即停止录音）；
       confirming / submitted → 忽略（不改变状态）；
+    - "av:front_stop"：仅 recording 有效——与 toggle 的停止分支相同（长按 Alt 松开时发送）；
+      idle / confirming / submitted → 忽略，返回 ok=False；
     - "av:front_confirm_yes"：仅 confirming 有效——提交本次录音去转写判分 → submitted；
       提交不可用（无卡片/无录音）时丢弃并复位 idle，返回 ok=False；
     - "av:front_confirm_no"：仅 confirming 有效——丢弃本次录音（不提交、不转写）→ idle；
@@ -244,15 +261,14 @@ def handle_js_message(handled, message, context):
                 _push_front_state(_front_state, 0.0)
                 return (True, {"ok": True, "state": _front_state})
             if _front_state == "recording":
-                _front_state = front_ui.transition(_front_state, "stop")
-                _push_front_state(_front_state, 0.0)
-                if card is not None:
-                    try:
-                        _request_stop(card)  # 手动停止：后台通知服务立即结束录音
-                    except Exception:  # noqa: BLE001  通知失败不影响 UI
-                        log.debug("front_toggle：通知停止录音失败（已忽略）")
+                _stop_recording(card)
                 return (True, {"ok": True, "state": _front_state})
             # confirming / submitted：主按钮不可用，点击/快捷键不生效
+            return (True, {"ok": True, "state": _front_state})
+        if action == "front_stop":
+            if _front_state != "recording":
+                return (True, {"ok": False, "state": _front_state})
+            _stop_recording(card)
             return (True, {"ok": True, "state": _front_state})
         if action == "front_confirm_yes":
             if _front_state != "confirming":
@@ -275,6 +291,18 @@ def handle_js_message(handled, message, context):
             return (True, {"ok": True, "state": _front_state})
         return (True, {"ok": False, "error": f"unknown action: {message}"})
     return handled
+
+
+def _stop_recording(card) -> None:
+    """recording → confirming：停止录音并通知服务立即收尾（不提交）。"""
+    global _front_state
+    _front_state = front_ui.transition(_front_state, "stop")
+    _push_front_state(_front_state, 0.0)
+    if card is not None:
+        try:
+            _request_stop(card)  # 手动停止：后台通知服务立即结束录音
+        except Exception:  # noqa: BLE001  通知失败不影响 UI
+            log.debug("停止录音：通知服务失败（已忽略）")
 
 
 def _start_recording(card) -> None:
@@ -722,6 +750,7 @@ def _eval_back_box_now(html: str) -> None:
         "if(box){box.outerHTML=html;return;}"
         "var qa=document.getElementById('qa')||document.body;"
         "qa.insertAdjacentHTML('beforeend',html);})();"
+        + back_ui.build_back_tick_script()
     )
     mw.reviewer.web.eval(js)
 

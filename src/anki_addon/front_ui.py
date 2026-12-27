@@ -18,8 +18,37 @@
 
 「待确认」态显示「确认提交本次录音？」与「是」「否」两个按钮；「已提交」态回到待机外观但
 「语音作答」按钮禁用（灰）。
+
+快捷键（默认 Alt）：Anki 复习界面已占用单字母 `V`（重放录音）与 `Shift+V`（录制语音），
+按 V 会被 Qt 快捷键截走，因此改用修饰键「长按说话」：按住 Alt 开始录音，松开进入待确认。
+修饰键（alt/ctrl/shift/meta）走 keydown 开始 + keyup 停止；单字符热键仍保持按一下切换。
 """
 from __future__ import annotations
+
+# 修饰键热键 -> 浏览器 KeyboardEvent.key（小写）的映射；这些键按「按住说话」处理
+_MODIFIER_EVENT_KEYS: dict = {
+    "alt": "alt",
+    "ctrl": "control",
+    "control": "control",
+    "shift": "shift",
+    "meta": "meta",
+}
+# 修饰键的显示名
+_MODIFIER_LABELS: dict = {
+    "alt": "Alt",
+    "ctrl": "Ctrl",
+    "control": "Ctrl",
+    "shift": "Shift",
+    "meta": "Meta",
+}
+DEFAULT_HOTKEY = "alt"
+
+
+def _hotkey_label(hotkey: str) -> str:
+    """热键显示名：alt→Alt、ctrl→Ctrl…，单字符转大写。"""
+    key = str(hotkey or DEFAULT_HOTKEY).strip().lower()
+    return _MODIFIER_LABELS.get(key, key.upper())
+
 
 # (state, event) -> new_state
 _TRANSITIONS: dict = {
@@ -50,7 +79,7 @@ def _format_timer(elapsed: float) -> str:
     return f"{total // 60:02d}:{total % 60:02d}"
 
 
-def render_state(state: str, elapsed: float = 0.0) -> dict:
+def render_state(state: str, elapsed: float = 0.0, hotkey: str = DEFAULT_HOTKEY) -> dict:
     """渲染正面状态，键严格为 state / label / led / button / timer。
 
     任何状态均不含剧透信息（correct/partial/wrong/verdict/expected/标准答案/正确/错误）。
@@ -59,7 +88,7 @@ def render_state(state: str, elapsed: float = 0.0) -> dict:
     if state == "idle":
         return {
             "state": "idle",
-            "label": "语音作答 (V)",
+            "label": f"语音作答 ({_hotkey_label(hotkey)})",
             "led": "gray",
             "button": "record",
             "timer": "00:00",
@@ -96,31 +125,43 @@ def should_trigger_hotkey(reviewer_state: str) -> bool:
     return reviewer_state == "question"
 
 
-def build_front_markup() -> str:
-    """返回注入正面的 HTML 片段（录音按钮 + 指示灯 + 确认按钮 + 状态文案 + 计时）。
+def build_front_markup(hotkey: str = DEFAULT_HOTKEY) -> str:
+    """返回注入正面的 HTML 片段（指示灯 + 按钮 + 确认按钮 + 状态文案 + 计时）。
 
+    样式由 ui_style.build_ui_style() 提供（#av-front / .av-led / .av-btn 等）；
     「是」「否」两个确认按钮默认隐藏（display:none），仅在待确认态由 JS 显示。
     """
+    key = str(hotkey or DEFAULT_HOTKEY).strip().lower()
+    label = _hotkey_label(key)
+    if key in _MODIFIER_EVENT_KEYS:
+        tip = f"按住 {label} 说话，松开进入待确认"
+    else:
+        tip = f"按 {label} 开始/停止录音"
     return (
-        '<div id="av-front" data-state="idle" style="margin-top:12px;text-align:center;">'
-        '<span id="av-front-led" style="display:inline-block;width:10px;height:10px;'
-        'border-radius:50%;background:gray;margin-right:6px;"></span>'
-        '<button id="av-front-btn" type="button">语音作答</button>'
-        '<button id="av-front-yes" type="button" style="display:none;margin-left:8px;">是</button>'
-        '<button id="av-front-no" type="button" style="display:none;margin-left:8px;">否</button>'
-        '<span id="av-front-status" style="margin-left:8px;"></span>'
-        '<span id="av-front-timer" style="margin-left:8px;">00:00</span>'
+        '<div id="av-front" data-state="idle">'
+        '<span id="av-front-led" class="av-led"></span>'
+        f'<button id="av-front-btn" type="button" class="av-btn" title="{tip}">语音作答 ({label})</button>'
+        '<button id="av-front-yes" type="button" class="av-btn av-btn-yes" '
+        'style="display:none">是</button>'
+        '<button id="av-front-no" type="button" class="av-btn av-btn-no" '
+        'style="display:none">否</button>'
+        '<span id="av-front-status" class="av-front-status"></span>'
+        '<span id="av-front-timer" class="av-front-timer">00:00</span>'
         "</div>"
     )
 
 
-def build_front_script(hotkey: str = "v") -> str:
+def build_front_script(hotkey: str = DEFAULT_HOTKEY) -> str:
     """返回注入正面的 JS 字符串（自执行 IIFE，不含 aqt 依赖）。
 
     - #av-front-btn 点击 → pycmd("av:front_toggle")（仅 idle 开始录音 / recording 停止）；
     - #av-front-yes / #av-front-no 点击（仅 confirming 显示）→
       pycmd("av:front_confirm_yes") / pycmd("av:front_confirm_no")；
-    - document keydown：快捷键（默认 v）仅在问题态且焦点不在输入框时触发 toggle；
+    - document keydown / keyup：热键仅在问题态（#av-front 存在）且焦点不在输入框时生效：
+        修饰键热键（默认 alt）为「长按说话」：keydown 开始 → av:front_toggle，
+        keyup 松开 → av:front_stop（仅 recording 生效，进入待确认）；窗口失焦也会兜底停止；
+        单字符热键（如 v）保持按一下切换 toggle；
+    - 每次注入先移除上一张卡注册的旧监听，避免 document 上监听器累积重复触发；
     - window.__avFrontSetState(state, elapsed)：供控制器 web.eval 推送状态更新：
         idle       → 灰灯、主按钮「语音作答」可点、隐藏是/否、清空文案、计时归零；
         recording  → 红灯、主按钮「停止」、隐藏是/否、文案「正在录音…」，每 0.2s 刷新计时；
@@ -128,10 +169,15 @@ def build_front_script(hotkey: str = "v") -> str:
         submitted  → 绿灯、主按钮「语音作答」灰色禁用（可见）、隐藏是/否、
                      文案「作答已记录，翻面查看判分」、计时冻结。
     """
-    hotkey = str(hotkey or "v").lower()
+    hotkey = str(hotkey or DEFAULT_HOTKEY).strip().lower()
     return """(function() {
   var HOTKEY = "__HOTKEY__";
-  var LED_COLORS = { idle: "gray", recording: "red", confirming: "orange", submitted: "green" };
+  var MOD_KEYS = { alt: "alt", ctrl: "control", control: "control", shift: "shift", meta: "meta" };
+  var MOD_LABELS = { alt: "Alt", ctrl: "Ctrl", control: "Ctrl", shift: "Shift", meta: "Meta" };
+  var IS_MODIFIER = Object.prototype.hasOwnProperty.call(MOD_KEYS, HOTKEY);
+  var TARGET_KEY = IS_MODIFIER ? MOD_KEYS[HOTKEY] : HOTKEY;
+  var KEY_LABEL = MOD_LABELS[HOTKEY] || HOTKEY.toUpperCase();
+  var IDLE_LABEL = "语音作答 (" + KEY_LABEL + ")";
   var STATUS_TEXT = {
     idle: "",
     recording: "正在录音…",
@@ -141,6 +187,7 @@ def build_front_script(hotkey: str = "v") -> str:
   var _timerHandle = null;
   var _startTs = null;
   var _state = "idle";
+  var _holdDown = false;
 
   function fmt(sec) {
     if (sec < 0) { sec = 0; }
@@ -176,7 +223,6 @@ def build_front_script(hotkey: str = "v") -> str:
 
   function setState(state, elapsed) {
     var btn = document.getElementById("av-front-btn");
-    var led = document.getElementById("av-front-led");
     var timer = document.getElementById("av-front-timer");
     var status = document.getElementById("av-front-status");
     var box = document.getElementById("av-front");
@@ -204,23 +250,22 @@ def build_front_script(hotkey: str = "v") -> str:
         btn.style.display = "inline-block";
       } else if (state === "confirming") {
         // 待确认态只显示「是」「否」两个选择
-        btn.textContent = "语音作答";
+        btn.textContent = IDLE_LABEL;
         btn.disabled = true;
         btn.style.display = "none";
       } else if (state === "submitted") {
         // 已提交态回到待机外观，但按钮灰色禁用
-        btn.textContent = "语音作答";
+        btn.textContent = IDLE_LABEL;
         btn.disabled = true;
         btn.style.display = "inline-block";
       } else {
-        btn.textContent = "语音作答";
+        btn.textContent = IDLE_LABEL;
         btn.disabled = false;
         btn.style.display = "inline-block";
       }
     }
     showEl(yesBtn, state === "confirming");
     showEl(noBtn, state === "confirming");
-    if (led) { led.style.background = LED_COLORS[state] || "gray"; }
     if (status) { status.textContent = (state in STATUS_TEXT) ? STATUS_TEXT[state] : ""; }
   }
   window.__avFrontSetState = setState;
@@ -257,14 +302,59 @@ def build_front_script(hotkey: str = "v") -> str:
     });
   }
 
-  document.addEventListener("keydown", function(e) {
-    if (!e.key || e.key.toLowerCase() !== HOTKEY) { return; }
-    if (document.getElementById("answer")) { return; }  // 答案态不触发
+  // 只处理问题态（正面录音条还在页面上）；翻面后 #av-front 已被替换，不再触发
+  function onQuestionSide() {
+    return !!document.getElementById("av-front");
+  }
+
+  function isHotkeyEvent(e) {
+    return !!e.key && e.key.toLowerCase() === TARGET_KEY;
+  }
+
+  function onKeydown(e) {
+    if (!isHotkeyEvent(e)) { return; }
+    if (!onQuestionSide()) { return; }
+    if (IS_MODIFIER) {
+      // 修饰键＝按住说话：keydown 开始录音，keyup 停止；preventDefault 避免触发系统/菜单栏
+      e.preventDefault();
+      if (e.repeat || _holdDown) { return; }
+      if (_state === "idle") {
+        _holdDown = true;
+        send("av:front_toggle");
+      }
+      return;
+    }
     var t = e.target;
     if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) { return; }
+    if (e.repeat) { return; }
     if (_state === "idle" || _state === "recording") {
       e.preventDefault();
       toggle();
     }
-  });
+  }
+
+  function onKeyup(e) {
+    if (!IS_MODIFIER || !isHotkeyEvent(e)) { return; }
+    e.preventDefault();
+    if (!_holdDown) { return; }
+    _holdDown = false;
+    send("av:front_stop");
+  }
+
+  function onBlur() {
+    if (!_holdDown) { return; }
+    _holdDown = false;
+    send("av:front_stop");
+  }
+
+  // 每张卡都会重新注入脚本；先移除上一张卡注册的监听，避免重复触发
+  if (window.__avFrontKeydown) { document.removeEventListener("keydown", window.__avFrontKeydown); }
+  if (window.__avFrontKeyup) { document.removeEventListener("keyup", window.__avFrontKeyup); }
+  if (window.__avFrontBlur) { window.removeEventListener("blur", window.__avFrontBlur); }
+  document.addEventListener("keydown", onKeydown);
+  document.addEventListener("keyup", onKeyup);
+  window.addEventListener("blur", onBlur);
+  window.__avFrontKeydown = onKeydown;
+  window.__avFrontKeyup = onKeyup;
+  window.__avFrontBlur = onBlur;
 })();""".replace("__HOTKEY__", hotkey)

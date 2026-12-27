@@ -247,6 +247,52 @@ def test_on_show_answer_without_recording_shows_neutral_hint_without_service_cal
     assert "av-spinner" not in js
 
 
+def test_on_show_answer_pending_injects_back_timer_script(fake_aqt):
+    """已提交（pending）翻面：注入加载态盒子并附带计时刷新脚本（mm:ss 每秒递增）。"""
+    from anki_addon import controller
+
+    mw, _ = fake_aqt
+    main_ident = threading.get_ident()
+
+    class _Note(dict):
+        guid = "guid-pending"
+
+    class _Card:
+        ord = 0
+
+        def note(self):
+            return _Note(
+                {
+                    "考点标题": "范围管理",
+                    "正面内容": '<p>包括<span class="blank"></span></p>',
+                    "反面内容": '<p>包括<span class="ans">整体规划</span></p>',
+                }
+            )
+
+    store = controller.TaskStore()
+    store.set_pending("guid-pending", 0)
+    controller.reset_front_state()
+    controller.set_task_manager(
+        controller.TaskManager(object(), store=store, run_async=False)
+    )
+    controller._showing_answer = False
+    try:
+        controller.on_show_answer(_Card())
+    finally:
+        controller.set_task_manager(None)
+        controller._showing_answer = False
+        controller.reset_front_state()
+
+    mw.taskman.drain()
+    assert len(mw.reviewer.web.eval_log) == 1
+    ident, js = mw.reviewer.web.eval_log[0]
+    assert ident == main_ident
+    assert "av-back-box" in js
+    assert "av-stage-timer" in js
+    assert "__avBackTimer" in js
+    assert _in_js(js, "启动转写模型中…")
+
+
 def test_on_task_update_recorded_while_on_question_moves_to_confirming_no_back_box(fake_aqt):
     """后台录音结束时若用户仍在正面：只把正面推到 confirming（待确认），绝不注入判分盒。"""
     from anki_addon import controller

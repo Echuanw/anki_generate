@@ -39,7 +39,7 @@ def test_config_json_exists_and_defaults():
     assert p.is_file(), "anki_addon/config.json 必须存在"
     cfg = json.loads(p.read_text(encoding="utf-8"))
     assert cfg["service_url"] == "http://127.0.0.1:18765"
-    assert str(cfg["hotkey"]).lower() == "v"
+    assert str(cfg["hotkey"]).lower() == "alt", "默认热键为长按 Alt（V 与 Anki 重放录音快捷键冲突）"
     assert cfg["auto_click_rating"] is False, "评分按钮自动代点默认必须关闭"
     assert cfg["save_history"] is False, "结果留存默认必须关闭"
     assert int(cfg["request_timeout"]) == 420, "等待录音+转写合并+判分，请求超时须放宽到 420 秒"
