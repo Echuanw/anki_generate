@@ -21,6 +21,9 @@ _ALLOWED_LISTEN_HOSTS = {"127.0.0.1", "localhost", "::1"}
 DEFAULT_CONFIG: dict = {
     "evoice_url": "http://127.0.0.1:18000",
     "evoice_password": "",
+    # evoice 转写读超时：公网 + CPU Whisper 推理时，30s 音频首条 SSE delta 可能超过 30s，
+    # 默认放宽到 120s，避免长语音误报 SERVICE_UNAVAILABLE。
+    "evoice_timeout": 120,
     "listen_host": "127.0.0.1",
     "listen_port": 18765,
     "microphone_device": None,
@@ -61,6 +64,13 @@ def validate_config(cfg: dict) -> dict:
             raise ValueError(
                 f"{key} 必须是以 http:// 或 https:// 开头的字符串，当前为 {value!r}"
             )
+
+    # evoice_timeout：数值且 > 0（缺失时兼容旧配置，按默认值处理）
+    evoice_timeout = cfg.get("evoice_timeout", DEFAULT_CONFIG["evoice_timeout"])
+    if isinstance(evoice_timeout, bool) or not isinstance(evoice_timeout, (int, float)):
+        raise ValueError(f"evoice_timeout 必须是数值，当前为 {evoice_timeout!r}")
+    if evoice_timeout <= 0:
+        raise ValueError(f"evoice_timeout 必须大于 0，当前为 {evoice_timeout!r}")
 
     # max_record_seconds：数值且 > 0
     max_rec = cfg.get("max_record_seconds")

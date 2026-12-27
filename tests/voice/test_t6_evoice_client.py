@@ -19,7 +19,8 @@
         该请求若返回 401 → 抛 EvoiceAuthError(code="AUTH_FAILED")，且不得重新登录（不调用 login）；
         连接失败/超时 → EvoiceUnavailableError。
       * 单次 transcribe 调用内登录最多尝试一次；登录失败立即抛错，不循环重试（避免触发 evoice 连错 3 次锁 IP）。
-  - create_client(config: dict) -> EvoiceClient：用 config["evoice_url"]、config["evoice_password"] 构造（可带 timeout=config.get("llm_timeout") 之外的固定默认即可）。
+  - create_client(config: dict) -> EvoiceClient：用 config["evoice_url"]、config["evoice_password"] 构造，
+    timeout 取自 config["evoice_timeout"]（缺失时回退默认 120s，避免长语音公网转写读超时）。
   - 源码不得出现明文口令字面量（测试里会用不同口令构造验证确实取自参数/配置）。
 """
 from __future__ import annotations
@@ -224,6 +225,22 @@ def test_create_client_uses_config_password():
         assert isinstance(client, EvoiceClient)
         assert client.transcribe(WAV) == "整体规划"
         assert srv.login_calls == 1
+        assert client.timeout == 120.0, "缺失 evoice_timeout 时回退默认 120s"
+    finally:
+        srv.close()
+
+
+def test_create_client_uses_config_evoice_timeout():
+    srv = MockEvoice(password="pwd-from-config")
+    try:
+        cfg = {
+            "evoice_url": srv.url,
+            "evoice_password": "pwd-from-config",
+            "evoice_timeout": 180,
+        }
+        client = create_client(cfg)
+        assert client.timeout == 180, "evoice_timeout 应注入到 EvoiceClient.timeout"
+        assert client.transcribe(WAV) == "整体规划"
     finally:
         srv.close()
 

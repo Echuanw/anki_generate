@@ -158,5 +158,10 @@ class EvoiceClient:
 
 
 def create_client(config: dict) -> EvoiceClient:
-    """按本地配置构造 EvoiceClient（口令取自配置，不硬编码）。"""
-    return EvoiceClient(config["evoice_url"], config["evoice_password"])
+    """按本地配置构造 EvoiceClient（口令取自配置，不硬编码）。
+
+    timeout 取自 config["evoice_timeout"]（缺失时回退默认 120s）：公网 + CPU Whisper
+    转写时，30s 音频的首条 SSE delta 可能超过旧的 30s 默认超时，需按配置放宽。
+    """
+    timeout = config.get("evoice_timeout", 120.0)
+    return EvoiceClient(config["evoice_url"], config["evoice_password"], timeout=timeout)

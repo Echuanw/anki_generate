@@ -30,6 +30,7 @@ EXAMPLE = CONFIG_DIR / "config-voice.example.json"
 REQUIRED_KEYS = {
     "evoice_url",
     "evoice_password",
+    "evoice_timeout",
     "listen_host",
     "listen_port",
     "microphone_device",
@@ -66,6 +67,7 @@ def test_example_file_exists_and_is_valid_json():
     assert data["max_record_seconds"] == 300, "录音时长目标为 5 分钟（300 秒）"
     assert float(data["silence_stop_seconds"]) == 30, "静音自动结束阈值调大为 30 秒"
     assert data["llm_timeout"] == 120, "判分/合并大模型超时按 120 秒配置"
+    assert data["evoice_timeout"] == 120, "evoice 转写读超时默认放宽到 120 秒"
 
 
 def test_load_example_returns_expected_defaults():
@@ -80,6 +82,7 @@ def test_load_example_returns_expected_defaults():
     assert cfg["llm_model"] == "qwen4-35b-a3b-abliterated-iq3_xxs"
     assert float(cfg["silence_stop_seconds"]) == 30, "默认静音自动结束阈值为 30 秒"
     assert cfg["llm_timeout"] == 120
+    assert cfg["evoice_timeout"] == 120, "示例配置 evoice 转写超时默认 120 秒"
 
 
 def test_default_config_has_required_keys_and_no_password():
@@ -117,6 +120,10 @@ def test_missing_config_file_raises_helpful_error(tmp_path):
         ("llm_base_url", "127.0.0.1:8080/v1"),
         ("max_record_seconds", 0),
         ("max_record_seconds", -5),
+        ("evoice_timeout", 0),
+        ("evoice_timeout", -10),
+        ("evoice_timeout", "120"),
+        ("evoice_timeout", True),
     ],
 )
 def test_validate_config_rejects_bad_values(field, value):
