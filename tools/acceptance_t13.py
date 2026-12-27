@@ -26,7 +26,7 @@ from fastapi.testclient import TestClient
 from voice_service import config as cfgmod
 from voice_service import evaluator, server
 
-BASELINE = "76355c1"  # 语音判题开工前的最后一个提交
+BASELINE = "0a176b1"  # 配置文件迁至 config/ 之后的新基线（语音判题零卡片改动从此提交起算）
 
 FRONT = '<p>项目范围管理包括<span class="blank"></span>与<span class="blank"></span>。</p>'
 BACK = '<p>项目范围管理包括<span class="ans">整体规划</span>与<span class="ans">整体控制</span>。</p>'
