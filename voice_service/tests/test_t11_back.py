@@ -15,6 +15,7 @@
         * result：text "判分完成"，spinner False，led "green"
         * degraded：text "LLM 不可用，已降级"，spinner False
         * error：text "转写失败，请检查口令或服务"（如传入 error 可附在其后），spinner False，led "red"
+        * no_record：text "未录音，本次不判分"，spinner False，led "gray"（中性灰、不转圈）
         * html 为对应 `render_box_html(...)` 的返回值；result/degraded 需有 result dict。
         非法 state 抛 ValueError。
   - render_box_html(state, elapsed=0.0, result=None, error="") -> str
@@ -28,10 +29,11 @@
             - 建议评分：含「建议评分」字样与 suggested_button（again→再次/重来，good→良好，easy→容易）
             - degraded=True 时额外含「LLM 不可用，已降级」
         * error 态内部显示「转写失败，请检查口令或服务」
+        * no_record 态内部显示「未录音，本次不判分」：中性灰文案（color 为灰），不含 spinner/加载动画
         * 所有动态文本必须 HTML 转义（如 transcript 含 `<script>` 不得出现原样标签）
         * 所有加载态 HTML 中必须含 class="av-spinner"
   - resolve_display(entry: dict | None) -> tuple[str, dict | None]：把 controller.TaskStore 的条目映射为 (state, result)
-        * None → ("checking", None)
+        * None → ("no_record", None)（未录音直接翻面：不调服务、中性提示、绝不无限转圈）
         * {"status": "pending"} → ("starting_model", None)
         * {"status": "ready", "result": r} → ("degraded", r) if r.get("degraded") else ("result", r)
         * {"status": "failed", ...} → ("error", None)（任何失败码都落到该文案，不无限转圈）
@@ -171,7 +173,7 @@ def test_invalid_state_raises():
 @pytest.mark.parametrize(
     "entry,expect_state",
     [
-        (None, "checking"),
+        (None, "no_record"),
         ({"status": "pending"}, "starting_model"),
         ({"status": "ready", "result": RESULT}, "result"),
         ({"status": "ready", "result": RESULT_DEGRADED}, "degraded"),
@@ -186,6 +188,23 @@ def test_resolve_display_mapping(entry, expect_state):
         assert res is entry["result"]
     else:
         assert res is None
+
+
+def test_no_record_state_is_neutral_static_hint():
+    """未录音直接翻面：中性灰提示，不转圈、不显示 spinner、单容器。"""
+    import re
+
+    r = back_ui.render_back_state("no_record", 0)
+    assert r["state"] == "no_record"
+    assert r["spinner"] is False
+    assert r["led"] == "gray"
+    assert "未录音" in r["text"] and "不判分" in r["text"]
+    html = r["html"]
+    assert _count_box(html) == 1
+    assert "av-spinner" not in html, "未录音态不得出现转圈动画"
+    assert "av-loading" not in html
+    assert "未录音，本次不判分" in html
+    assert re.search(r"color\s*:\s*(#888|#999|#666|#777|gray|grey)", html, re.I), "应为中性灰文案"
 
 
 # ------------------------- controller 接线（T10/T11 衔接） ------------------------- #

@@ -18,6 +18,8 @@
    result          → 「判分完成」             无 spinner，led green
    degraded        → 「LLM 不可用，已降级」   无 spinner
    error           → 「转写失败，请检查口令或服务」 无 spinner，led red
+   no_record       → 「未录音，本次不判分」   中性灰静态提示，无 spinner，led gray
+                     （未录音直接翻面：不调服务，绝不无限转圈）
 """
 from __future__ import annotations
 
@@ -27,7 +29,10 @@ from html import escape
 LOADING_STATES = ("checking", "starting_model", "transcribing", "scoring")
 
 # 全部合法状态。
-_ALL_STATES = LOADING_STATES + ("result", "degraded", "error")
+_ALL_STATES = LOADING_STATES + ("result", "degraded", "error", "no_record")
+
+# 未录音直接翻面时的中性提示文案（静态、不转圈）。
+_NO_RECORD_TEXT = "未录音，本次不判分"
 
 # 建议评分按钮名（suggested_button → 中文按钮名）。
 _BUTTON_LABELS = {"again": "重来", "good": "良好", "easy": "容易"}
@@ -94,6 +99,9 @@ def render_back_state(
                 "html": render_box_html(state, elapsed, result, error)}
     if state == "degraded":
         return {"state": state, "text": "LLM 不可用，已降级", "spinner": False, "led": "green",
+                "html": render_box_html(state, elapsed, result, error)}
+    if state == "no_record":
+        return {"state": state, "text": _NO_RECORD_TEXT, "spinner": False, "led": "gray",
                 "html": render_box_html(state, elapsed, result, error)}
     # error
     text = "转写失败，请检查口令或服务"
@@ -192,6 +200,8 @@ def render_box_html(
         inner = _loading_inner_html(state, elapsed)
     elif state in ("result", "degraded"):
         inner = _result_inner_html(result, degraded=(state == "degraded"))
+    elif state == "no_record":
+        inner = f'<div class="av-norecord" style="color:#888;">{escape(_NO_RECORD_TEXT)}</div>'
     else:  # error
         inner = _error_inner_html(error)
 
@@ -203,13 +213,13 @@ def render_box_html(
 def resolve_display(entry: dict | None) -> tuple:
     """把 TaskStore 条目映射为 (state, result)。
 
-    - None                          → ("checking", None)
+    - None                          → ("no_record", None)（未录音：中性提示，不转圈）
     - {"status": "pending"}         → ("starting_model", None)
     - {"status": "ready", "result"} → ("degraded", r) 若 r.get("degraded")，否则 ("result", r)
     - {"status": "failed", ...}     → ("error", None)（任何失败码都落到该文案）
     """
     if entry is None:
-        return ("checking", None)
+        return ("no_record", None)
     status = entry.get("status")
     if status == "pending":
         return ("starting_model", None)

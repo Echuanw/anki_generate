@@ -186,6 +186,50 @@ def test_on_auth_failed_marshals_showinfo_to_main_thread(fake_aqt):
     assert "口令" in message
 
 
+def test_on_show_answer_without_recording_shows_neutral_hint_without_service_call(fake_aqt):
+    """未录音直接翻面：不发任何服务请求，反面注入中性灰提示（不转圈），且经主线程 eval。"""
+    from anki_addon import controller
+
+    mw, _ = fake_aqt
+    main_ident = threading.get_ident()
+
+    class _Note(dict):
+        guid = "guid-no-record"
+
+    class _Card:
+        ord = 0
+
+        def note(self):
+            return _Note(
+                {
+                    "考点标题": "范围管理",
+                    "正面内容": '<p>包括<span class="blank"></span></p>',
+                    "反面内容": '<p>包括<span class="ans">整体规划</span></p>',
+                }
+            )
+
+    class _BoomClient:
+        def record_and_evaluate(self, *args, **kwargs):
+            raise AssertionError("未录音翻面不应调用判分服务")
+
+    controller.set_task_manager(
+        controller.TaskManager(_BoomClient(), store=controller.TaskStore(), run_async=False)
+    )
+    try:
+        controller.on_show_answer(_Card())
+    finally:
+        controller.set_task_manager(None)
+
+    # on_show_answer 本身允许在主线程直接 eval 或经 run_on_main；这里禁止在其它线程执行
+    mw.taskman.drain()
+    assert len(mw.reviewer.web.eval_log) == 1
+    ident, js = mw.reviewer.web.eval_log[0]
+    assert ident == main_ident
+    assert "av-back-box" in js
+    assert _in_js(js, "未录音，本次不判分")
+    assert "av-spinner" not in js
+
+
 def test_run_on_main_returns_false_without_aqt(monkeypatch):
     """非 Anki 环境（aqt 缺失/导入失败）：安静返回 False，不抛异常。"""
     from anki_addon import controller
