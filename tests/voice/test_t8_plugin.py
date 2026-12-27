@@ -25,7 +25,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-ADDON = ROOT / "anki_addon"
+ADDON = ROOT / "src" / "anki_addon"
 
 
 def _import_controller():

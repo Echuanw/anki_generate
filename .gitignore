@@ -4,6 +4,7 @@ output/
 
 # 虚拟环境与 Python 缓存
 .venv/
+.venv-voice/
 __pycache__/
 *.py[cod]
 .pytest_cache/
@@ -15,5 +16,5 @@ Thumbs.db
 .workbuddy/
 
 # 语音判题：本地口令配置与执行宿主审计日志不入库
-voice_service/config.json
+src/voice_service/config.json
 tools/logs/

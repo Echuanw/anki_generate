@@ -2,14 +2,14 @@
 
 被测文件：
   - scripts/install_addon.bat：用 mklink /J 建立 Junction
-        addons21\\anki_voice → 项目 anki_addon 目录；
+        addons21\\anki_voice → 项目 src\\anki_addon 目录；
         幂等：目标已存在时不重复创建、不报错退出；不使用需管理员的方式（mklink /D 需要管理员，/J 不需要）。
   - scripts/start_service.bat：启动本地判分服务（127.0.0.1:18765）
-        * 若 voice_service/config.json 不存在：从 config.example.json 复制一份并提示用户填写口令（★绝不能覆盖已存在的 config.json）；
+        * 若 src/voice_service/config.json 不存在：从 config.example.json 复制一份并提示用户填写口令（★绝不能覆盖已存在的 config.json）；
         * 探测 evoice（18000）与本地模型（8080）是否在线并打印提示（探测需绕过系统代理，如 curl --noproxy "*"）；
-        * 用 voice_service\\.venv\\Scripts\\python.exe 启动 voice_service.server（后台窗口或独立窗口），并轮询 /health 报告启动结果。
+        * 用项目根 .venv-voice\\Scripts\\python.exe、PYTHONPATH=src 启动 voice_service.server（后台窗口或独立窗口），并轮询 /health 报告启动结果。
   - scripts/stop_service.bat：停止占用 18765 端口的服务进程（仅限监听该端口的 PID），不误杀其它进程。
-  编码：包含中文时文件头部应有 `chcp 65001`；文件本身可被 UTF-8 解码。
+  编码：.bat 统一 GBK(cp936) + CRLF 行尾（cmd 原生可正确解析中文），不要使用 UTF-8 / chcp 65001。
 """
 from __future__ import annotations
 
@@ -66,7 +66,8 @@ def test_install_addon_bat_targets_project_dir():
     # 应基于脚本自身位置定位项目（%~dp0），而非写死盘符依赖当前目录
     assert "%~dp0" in t, "脚本应使用 %~dp0 定位自身目录"
     low = t.lower()
-    assert "voice_service\\anki_addon" not in low, "源目录应为 项目根\\anki_addon，不是 voice_service\\anki_addon"
+    assert "voice_service\\anki_addon" not in low, "源目录应为 项目根\\src\\anki_addon，不是 voice_service\\anki_addon"
+    assert re.search(r"src[\\/]anki_addon", low), "SRC 应指向 src\\anki_addon（语音插件源码位于 src/ 下）"
     assert re.search(r'set\s+"src=[^\r\n]*anki_addon"', low) or re.search(r"set\s+src=.*anki_addon", low), "应显式设置 SRC 指向 anki_addon 目录"
 
 
@@ -79,6 +80,9 @@ def test_start_service_bat_contract():
     assert "voice_service" in low
     assert "server" in low, "需启动 voice_service.server"
     assert "venv" in low or "python.exe" in low
+    assert ".venv-voice" in low, "应使用项目根 .venv-voice 解释器启动服务"
+    assert re.search(r"src[\\/]voice_service", low), "配置与代码路径应指向 src\\voice_service"
+    assert "pythonpath" in low, "从项目根以 -m voice_service.server 启动需设置 PYTHONPATH 指向 src"
     assert "--noproxy" in low or "no_proxy" in low, "探测 127.0.0.1 必须绕过系统代理"
 
 

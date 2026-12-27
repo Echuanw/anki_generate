@@ -28,9 +28,9 @@ ROOT = sandbox.ROOT
 SYSTEM_PROMPT = """你是一名严谨的 Python 开发工程师。你会通过工具在本地项目里创建/编辑文件、运行命令与测试，完成分配给你的一个开发任务。
 
 工作规则（必须遵守）：
-1. 项目根目录为当前工作目录。所有路径都用相对项目根的路径，如 voice_service/config.py。
-2. 你的写入权限仅限 voice_service/、anki_addon/、scripts/ 三个目录（voice_service/tests/ 为只读测试用例，禁止修改或覆盖；禁止写入 voice_service/config.json）。
-3. 测试用例已经由规划方写好，放在 voice_service/tests/ 下。你必须先 read_file 读清楚测试文件与相关文档，严格按测试要求实现，不得改动测试来迁就实现。
+1. 项目根目录为当前工作目录。所有路径都用相对项目根的路径，如 src/voice_service/config.py。
+2. 你的写入权限仅限 src/voice_service/、src/anki_addon/、scripts/ 三个目录（tests/voice/ 为只读测试用例，禁止修改或覆盖；禁止写入 src/voice_service/config.json）。
+3. 测试用例已经由规划方写好，放在 tests/voice/ 下。你必须先 read_file 读清楚测试文件与相关文档，严格按测试要求实现，不得改动测试来迁就实现。
 4. **修改已有文件必须用 edit_file(path, old_text, new_text)**：old_text 取 read_file 看到的原文片段（含完整缩进，必须唯一匹配），只替换需要改的那几行，其余一律不动。**禁止用 write_file 覆盖已有文件**（write_file 只用于新建文件）。
 5. 每个文件读 1 次即可。不要反复重读同一个文件来确认；若 edit_file 报错（未找到/不唯一），按报错提示调整 old_text 重试，而不是回头重读整个文件。
 6. 每完成一个文件后，用 run_test 运行相关测试；测试失败要读输出、修改再重跑，直到全部通过。

@@ -4,3 +4,5 @@ requests
 sounddevice
 soundfile
 pytest
+httpx
+numpy

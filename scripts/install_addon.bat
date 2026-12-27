@@ -1,7 +1,7 @@
 @echo off
 rem ============================================================
 rem  install_addon.bat - 安装 Anki 插件（Junction 方式）
-rem  1) 将 anki_addon\ 目录以 Junction 链接到 Anki addons21
+rem  1) 将 src\anki_addon\ 目录以 Junction 链接到 Anki addons21
 rem  2) 已存在则跳过（幂等）
 rem  3) 完成后提示重启 Anki 生效
 rem ============================================================
@@ -11,7 +11,7 @@ setlocal
 rem ---- 定位项目根目录 ----
 for %%I in ("%~dp0..") do set "ROOT=%%~fI"
 
-set "SRC=%ROOT%\anki_addon"
+set "SRC=%ROOT%\src\anki_addon"
 set "DST=%APPDATA%\Anki2\addons21\anki_voice"
 
 rem ---- 1) 确保目标父目录存在 ----

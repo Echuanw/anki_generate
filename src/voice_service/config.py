@@ -79,7 +79,7 @@ def validate_config(cfg: dict) -> dict:
 def load_config(path: Optional[Union[str, Path]] = None) -> dict:
     """读取配置文件并与 DEFAULT_CONFIG 合并（文件字段覆盖默认值），随后校验。
 
-    path 为 None 时读取 voice_service/config.json（相对本模块目录）。
+    path 为 None 时读取 src/voice_service/config.json（相对本模块目录）。
     文件不存在时抛 FileNotFoundError，并提示如何修复；
     JSON 解析失败时抛 ValueError。
     """
@@ -88,7 +88,7 @@ def load_config(path: Optional[Union[str, Path]] = None) -> dict:
     if not cfg_path.is_file():
         raise FileNotFoundError(
             f"配置文件不存在：{cfg_path}。"
-            "修复方法：复制 voice_service/config.example.json 为 config.json，"
+            "修复方法：复制 src/voice_service/config.example.json 为 src/voice_service/config.json，"
             "并在其中填写 evoice 口令（evoice_password）等字段。"
         )
 

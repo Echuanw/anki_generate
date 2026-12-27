@@ -3,8 +3,8 @@
 为本地大模型提供白名单工具：read_file / write_file / delete_file / run_cmd / run_test。
 约束：
   - 文件工具仅允许操作项目根目录内路径；
-  - 写入/删除仅允许白名单目录（voice_service、anki_addon、scripts），
-    且禁止触碰 voice_service/tests（测试用例由 WorkBuddy 维护，只读）；
+  - 写入/删除仅允许白名单目录（src/voice_service、src/anki_addon、scripts），
+    且禁止触碰 src/voice_service/config.json（本地真实口令配置，只读）；
   - run_cmd 拦截危险命令，单次命令超时，输出做编码兼容（UTF-8 优先、GBK 回退）；
   - 所有工具调用写入 logs 供审计。
 """
@@ -21,13 +21,10 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
 
-# 允许写入/删除的相对路径首段（白名单）
-WRITE_PREFIXES = ("voice_service", "anki_addon", "scripts")
+# 允许写入/删除的相对路径前缀（白名单，相对项目根，统一小写）
+WRITE_PREFIXES = ("src/voice_service", "src/anki_addon", "scripts")
 # 即使在白名单目录内也禁止写入的路径前缀（相对项目根，统一小写比较）
-READONLY_PREFIXES = (
-    "voice_service/tests",
-    "voice_service/config.json",
-)
+READONLY_PREFIXES = ("src/voice_service/config.json",)
 
 MAX_OUTPUT_CHARS = 14000
 DEFAULT_CMD_TIMEOUT = 300
@@ -76,8 +73,7 @@ def _rel(p: Path) -> str:
 
 def _check_writable(p: Path) -> None:
     rel = _rel(p).lower()
-    first = rel.split("/", 1)[0]
-    if first not in WRITE_PREFIXES:
+    if not any(rel == prefix or rel.startswith(prefix + "/") for prefix in WRITE_PREFIXES):
         raise ToolError(
             f"路径不在写入白名单内: {_rel(p)}（仅允许 {', '.join(WRITE_PREFIXES)}）"
         )
@@ -244,7 +240,7 @@ def _check_command(command: str) -> None:
             raise ToolError(f"命令被沙箱拦截（{reason}）: {command[:200]}")
     # 禁止用 shell 读源码（编码/截断/乱码不可控），必须用 read_file
     if re.search(r"\b(get-content|gc|type|readalltext)\b", low) and re.search(
-        r"(anki_addon|voice_service|scripts)[\\/][^\s\"']*\.(py|json|bat|txt|md)", low
+        r"(?:(?:src[\\/])?(?:anki_addon|voice_service)|scripts)[\\/][^\s\"']*\.(py|json|bat|txt|md)", low
     ):
         raise ToolError(
             "禁止用命令行读项目文件（输出会有编码问题）；请改用 read_file 工具（可传 start_line/end_line 分区间读取）"
@@ -253,7 +249,7 @@ def _check_command(command: str) -> None:
     for m in re.finditer(r"\bpip3?\s+install\b", low):
         prefix = low[max(0, m.start() - 8) : m.start()]
         if "uv " not in prefix:
-            raise ToolError("禁止全局 pip install，请使用 `uv pip install` 并指定 voice_service/.venv")
+            raise ToolError("禁止全局 pip install，请使用 `uv pip install` 并指定 .venv-voice")
 
 
 def _decode(data: bytes) -> str:
@@ -281,7 +277,7 @@ def run_cmd(command: str, timeout: int = DEFAULT_CMD_TIMEOUT) -> str:
         {
             "PYTHONUTF8": "1",
             "PYTHONIOENCODING": "utf-8",
-            "PYTHONPATH": str(ROOT),
+            "PYTHONPATH": str(ROOT / "src"),
             "PYTHONDONTWRITEBYTECODE": "1",
         }
     )
@@ -310,14 +306,14 @@ def run_cmd(command: str, timeout: int = DEFAULT_CMD_TIMEOUT) -> str:
 
 
 def _venv_python() -> str:
-    cand = ROOT / "voice_service" / ".venv" / "Scripts" / "python.exe"
+    cand = ROOT / ".venv-voice" / "Scripts" / "python.exe"
     if cand.is_file():
         return str(cand)
     return sys.executable
 
 
-def run_test(path: str = "voice_service/tests", extra_args: str = "", timeout: int = 300) -> str:
-    """运行 pytest（默认使用 voice_service/.venv 解释器）。"""
+def run_test(path: str = "tests/voice", extra_args: str = "", timeout: int = 300) -> str:
+    """运行 pytest（默认使用项目根 .venv-voice 解释器）。"""
     if not isinstance(path, str) or not path.strip():
         raise ToolError("path 不能为空")
     p = _norm(path)
@@ -384,7 +380,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "write_file",
-            "description": "创建新文件或整体覆盖写入。仅用于新建文件；修改已有文件请用 edit_file，不要用它覆盖已有文件。仅允许写入 voice_service/、anki_addon/、scripts/ 目录；测试目录只读。",
+            "description": "创建新文件或整体覆盖写入。仅用于新建文件；修改已有文件请用 edit_file，不要用它覆盖已有文件。仅允许写入 src/voice_service/、src/anki_addon/、scripts/ 目录；tests/ 只读。",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -442,7 +438,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "run_test",
-            "description": "用 voice_service/.venv 中的 pytest 运行指定测试文件/目录。",
+            "description": "用项目根 .venv-voice 中的 pytest 运行指定测试文件/目录（测试用例位于 tests/voice/）。",
             "parameters": {
                 "type": "object",
                 "properties": {

@@ -6,7 +6,7 @@
   - HTTP 服务真实依赖端到端（/evaluate 真实 LLM；/record_and_evaluate 真实 evoice 转写 + 真实 LLM）
   - evoice 鉴权失效 → AUTH_FAILED（真实 evoice 401，单次失败后立即用正确口令复位计数）
   - 零卡片改动（git diff 对照）
-用法：voice_service/.venv/Scripts/python.exe tools/acceptance_t13.py
+用法：.venv-voice/Scripts/python.exe tools/acceptance_t13.py
 """
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "src"))
 
 import numpy as np
 import soundfile as sf
@@ -47,7 +47,7 @@ def check(name: str, cond: bool, detail: str = "") -> None:
 
 
 def real_cfg() -> dict:
-    cfg = cfgmod.load_config(ROOT / "voice_service" / "config.json")
+    cfg = cfgmod.load_config(ROOT / "src" / "voice_service" / "config.json")
     return dict(cfg)
 
 
@@ -141,14 +141,17 @@ def main() -> int:
     check("服务 /health 真实依赖在线", h.get("status") == "ok" and h.get("evoice") == "ok" and h.get("llm") == "ok", str(h))
 
     # ---- 12. 零卡片改动（git diff 对照基线） ----
+    # 卡片生成相关路径仅限 build.py / config.yaml / src/anki_generate / templates / .state
+    # （src/ 下另有 voice_service、anki_addon 等语音判题代码，不属于卡片生成）
+    card_paths = ["build.py", "config.yaml", "src/anki_generate", "templates", ".state"]
     commit_range = f"{BASELINE}..HEAD"
     out = subprocess.run(
-        ["git", "diff", "--name-only", commit_range, "--", "build.py", "config.yaml", "src", "templates", ".state"],
+        ["git", "diff", "--name-only", commit_range, "--", *card_paths],
         cwd=str(ROOT), capture_output=True, text=True,
     )
     changed = [x for x in out.stdout.splitlines() if x.strip()]
     status = subprocess.run(
-        ["git", "status", "--porcelain", "--", "build.py", "config.yaml", "src", "templates", ".state"],
+        ["git", "status", "--porcelain", "--", *card_paths],
         cwd=str(ROOT), capture_output=True, text=True,
     )
     dirty = [x for x in status.stdout.splitlines() if x.strip()]
